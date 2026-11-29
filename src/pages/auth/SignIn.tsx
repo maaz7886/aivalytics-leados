@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { supabase } from "../../lib/supabase";
 import { useNavigate } from "react-router-dom";
-import { useApp, adminUser } from "../../context/AppContext";
+import { useApp, adminUser, canManageLeads } from "../../context/AppContext";
 import { getFriendlyErrorMessage } from "../../utils/friendlyError";
 import { ArrowLeft, CheckCircle2, AlertCircle, Mail, Lock } from "lucide-react";
 import { Button } from "../../components/ui/Button";
@@ -42,7 +42,11 @@ export default function SignIn() {
 
     if (repMatch) {
       setCurrentUser(repMatch);
-      const isRepAllowedRedirect = validRedirect && (validRedirect.startsWith('/today') || validRedirect.startsWith('/programs'));
+      const isRepAllowedRedirect =
+        validRedirect &&
+        (validRedirect.startsWith('/today') ||
+          validRedirect.startsWith('/programs') ||
+          (canManageLeads(repMatch) && validRedirect.startsWith('/leads')));
       navigate(isRepAllowedRedirect ? validRedirect : "/today");
     } else {
       setCurrentUser(adminUser);

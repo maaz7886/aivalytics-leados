@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ActivityRecord } from '../types';
-import { useApp } from '../context/AppContext';
+import { useApp, canManageLeads } from '../context/AppContext';
 import { StageChip } from './ui/StageChip';
 import { TempTag } from './ui/TempTag';
 import { Avatar } from './ui/Avatar';
@@ -353,10 +353,10 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
           <StageChip stage={lead.crmStage} />
           <TempTag temperature={((lead as any).temperature || (lead as any).leadTemperature || 'Warm') as any} />
           
-          {/* Assigned Owner / Salesperson with Admin Assignment Authority */}
+          {/* Assigned Owner / Salesperson with Admin or Yameen Assignment Authority */}
           <div className="flex items-center gap-1.5">
             <Avatar name={lead.assignedSalesperson || 'Unassigned'} size={24} />
-            {currentUser?.role === 'Admin' ? (
+            {canManageLeads(currentUser) ? (
               <select
                 aria-label="Assign Salesperson"
                 value={lead.assignedSalesperson || ''}

@@ -133,6 +133,14 @@ export function migrateRepName(oldName?: string | null): string {
   return clean;
 }
 
+export function canManageLeads(user?: Salesperson | null): boolean {
+  if (!user) return false;
+  if (user.role === 'Admin') return true;
+  const name = (user.name || '').trim().toLowerCase();
+  const email = (user.email || '').trim().toLowerCase();
+  return name === 'yameen' || name === 'yamin' || email.startsWith('yameen@') || email.startsWith('yamin@');
+}
+
 export function normalizeLeadArchitecture(lead: Lead): Lead {
   const mapped = mapCrmStageToLifecycle(lead.crmStage || 'New Lead');
   const leadStage: LeadLifecycleStage = lead.leadStage || mapped.leadStage;
@@ -1488,9 +1496,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Context-level allLeads:
   // "all leads should not be visible for all sales people. It should be only visible to the admin itself."
-  // For Salesperson: strictly limited to their assigned leads ('leads')
-  // For Admin: full authorized lead pool
+  // Exception: Yameen is granted access to add and assign leads.
   const contextAllLeads = React.useMemo(() => {
+    if (canManageLeads(currentUser)) {
+      return authorizedAllLeads;
+    }
     if (currentUser?.role === 'Salesperson') {
       return leads;
     }
@@ -1635,9 +1645,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const assignLead = (leadId: string, salespersonName: string) => {
-    // Admin Authority Rule: Only Admin has authority to assign/reassign leads
-    if (currentUser?.role !== 'Admin') {
-      console.warn('Unauthorized: Only Admin has authority to assign leads.');
+    // Authority Rule: Admin and Yameen have authority to assign/reassign leads
+    if (!canManageLeads(currentUser)) {
+      console.warn('Unauthorized: Only Admin or authorized lead managers can assign leads.');
       return;
     }
     const now = new Date().toISOString();
@@ -1662,9 +1672,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const bulkAssignLeads = (leadIds: string[], salespersonName: string) => {
-    // Admin Authority Rule: Only Admin has authority to bulk assign leads
-    if (currentUser?.role !== 'Admin') {
-      console.warn('Unauthorized: Only Admin has authority to bulk assign leads.');
+    // Authority Rule: Admin and Yameen have authority to bulk assign leads
+    if (!canManageLeads(currentUser)) {
+      console.warn('Unauthorized: Only Admin or authorized lead managers can bulk assign leads.');
       return;
     }
     const now = new Date().toISOString();

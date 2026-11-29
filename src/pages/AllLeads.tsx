@@ -1,7 +1,7 @@
 // src/pages/AllLeads.tsx
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useLocation, useNavigate, Navigate } from 'react-router-dom';
-import { useApp } from '../context/AppContext';
+import { useApp, canManageLeads } from '../context/AppContext';
 import type { Lead, Stage } from '../types';
 import { DataTable, ALL_COLUMNS } from '../components/ui/DataTable';
 import { KanbanView } from '../components/ui/KanbanView';
@@ -71,9 +71,10 @@ export default function AllLeads() {
   const urlLeadId = searchParams.get('lead');
 
   const isAdmin = currentUser?.role === 'Admin';
+  const canManage = canManageLeads(currentUser);
 
-  // Rule: "all leads should not be visible for all sales people. It should be only visible to the admin itself."
-  if (!isAdmin) {
+  // Rule: All leads and assignment are restricted to Admin and authorized lead manager (Yameen).
+  if (!canManage) {
     return <Navigate to="/today" replace />;
   }
 
@@ -182,6 +183,7 @@ export default function AllLeads() {
   const [newLeadPhone, setNewLeadPhone] = useState('');
   const [newLeadEmail, setNewLeadEmail] = useState('');
   const [newLeadProgram, setNewLeadProgram] = useState('AI-Native Project Management');
+  const [newLeadAssignee, setNewLeadAssignee] = useState('');
 
   // Close Popovers on Outside Click
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -208,7 +210,7 @@ export default function AllLeads() {
         }
       } else if (activeSavedView === 'today') {
         const due = l.nextTask?.dueDateTime || l.nextFollowUp || '';
-        const isAssignedToMe = l.assignedSalesperson === currentUser.name;
+        const isAssignedToMe = l.assignedSalesperson === (currentUser?.name || '');
         if (!due.startsWith(todayStr) || (!isAdmin && !isAssignedToMe)) return false;
       } else if (activeSavedView === 'overdue') {
         const due = l.nextTask?.dueDateTime || l.nextFollowUp || '';
@@ -323,7 +325,7 @@ export default function AllLeads() {
   };
 
   const handleBulkAssign = (salespersonName: string) => {
-    if (!isAdmin) return;
+    if (!canManage) return;
     if (selectedLeadIds.length > 20) {
       if (!window.confirm(`Are you sure you want to reassign ${selectedLeadIds.length} leads?`)) {
         return;
@@ -380,9 +382,10 @@ export default function AllLeads() {
       fullName: newLeadName,
       phone: newLeadPhone,
       email: newLeadEmail,
+      programId: newLeadProgram.toLowerCase().includes('builder') ? 'ai-builder' : 'ai-pm',
       programName: newLeadProgram,
       crmStage: 'New Lead',
-      assignedSalesperson: isAdmin ? '' : currentUser.name,
+      assignedSalesperson: newLeadAssignee || (canManage ? '' : currentUser?.name || ''),
       source: 'Direct Manual Entry',
       dateCaptured: new Date().toISOString()
     } as any);
@@ -390,6 +393,7 @@ export default function AllLeads() {
     setNewLeadName('');
     setNewLeadPhone('');
     setNewLeadEmail('');
+    setNewLeadAssignee('');
     setIsAddLeadModalOpen(false);
   };
 
@@ -834,7 +838,7 @@ export default function AllLeads() {
               setCustomFilters([]);
               setSearchInput('');
             }}
-            isAdmin={isAdmin}
+            isAdmin={canManage}
             salespeople={salespeople}
             customFields={customFields}
           />
@@ -849,7 +853,7 @@ export default function AllLeads() {
               setLostTargetLead(lead);
               setIsLostModalOpen(true);
             }}
-            isAdmin={isAdmin}
+            isAdmin={canManage}
             onAddLeadInStage={() => setIsAddLeadModalOpen(true)}
           />
         )}
@@ -873,8 +877,8 @@ export default function AllLeads() {
 
           <span className="text-[#6B6B66]">|</span>
 
-          {/* Assign to... (Admin only) */}
-          {isAdmin && (
+          {/* Assign to... (Admin + Yameen) */}
+          {canManage && (
             <div className="relative">
               <button
                 type="button"
@@ -1052,6 +1056,22 @@ export default function AllLeads() {
                 >
                   <option value="AI-Native Project Management">AI-Native Project Management</option>
                   <option value="3-Day AI Builder Workshop">3-Day AI Builder Workshop</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-medium text-[#1F1F1D] block mb-1">Assign to Salesperson</label>
+                <select
+                  value={newLeadAssignee}
+                  onChange={(e) => setNewLeadAssignee(e.target.value)}
+                  className="w-full h-8 px-2 bg-white border border-[#E6E6E3] rounded-[6px] text-xs outline-none"
+                >
+                  <option value="">Unassigned</option>
+                  {salespeople.map((rep) => (
+                    <option key={rep.id} value={rep.name}>
+                      {rep.name}
+                    </option>
+                  ))}
                 </select>
               </div>
 

@@ -1,6 +1,6 @@
 // src/components/Sidebar.tsx
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { useApp } from '../context/AppContext';
+import { useApp, canManageLeads } from '../context/AppContext';
 import { getSavedViewCounts } from '../utils/savedViews';
 import { Avatar } from './ui/Avatar';
 import {
@@ -48,6 +48,7 @@ export default function Sidebar({
   const { currentUser, setCurrentUser, allLeads, leads } = useApp();
 
   const isSalesperson = currentUser?.role === 'Salesperson';
+  const canShowLeadsSection = canManageLeads(currentUser);
   const leadsPool = allLeads || leads || [];
   const viewCounts = getSavedViewCounts(leadsPool, currentUser?.id, currentUser?.name);
 
@@ -172,8 +173,8 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* SECTION 2: LEADS & SAVED VIEWS (Admin Only) */}
-        {!isSalesperson && (
+        {/* SECTION 2: LEADS & SAVED VIEWS (Admin + Yameen) */}
+        {canShowLeadsSection && (
           <div className="space-y-0.5">
             {!collapsed && (
               <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-[#6B6B66] mb-1">
