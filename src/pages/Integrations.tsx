@@ -17,7 +17,8 @@ import {
   checkDatabaseConnection,
   updateDatabaseCredentials,
   getDatabaseCredentials,
-  insertBulkLeadsToSupabase
+  insertBulkLeadsToSupabase,
+  supabase
 } from '../lib/supabase';
 import { COMPLETE_LEADOS_SCHEMA_SQL } from '../lib/schemaSql';
 
@@ -127,9 +128,18 @@ export default function Integrations() {
   const handleSyncMetaLeads = async () => {
     setIsSyncingMeta(true);
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        showToast('Sign in with the LeadOS owner’s verified Supabase account to sync Meta leads.');
+        return;
+      }
+
       const res = await fetch('/api/meta-sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`
+        },
         body: JSON.stringify({ limitPerForm: 100 })
       });
       const data = await res.json();
