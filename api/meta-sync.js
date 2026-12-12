@@ -1,8 +1,10 @@
 // api/meta-sync.js
 // Vercel Serverless Function: Backfill & Fallback Sync for Meta Lead Ads (Graph API v23.0)
 // Supports:
-//   - GET: Read last-synced status (or run 15-min Vercel Cron when x-vercel-cron header is present)
-//   - POST: Manual "Sync Meta Leads" trigger or single sample leadgenId test
+//   - GET: Read last-synced status (or run the daily Vercel Cron)
+//   - POST: Administrator-triggered sync or single-lead verification
+
+import { timingSafeEqual } from 'node:crypto';
 
 import {
   ALLOWED_FORM_IDS,
@@ -15,7 +17,43 @@ import {
   upsertMetaLead
 } from './_lib/metaLeadService.js';
 
+const ADMIN_EMAIL = 'maazpatel123@gmail.com';
+
+function matchesCronSecret(token) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !token) return false;
+
+  const expected = Buffer.from(secret);
+  const provided = Buffer.from(token);
+  return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
+
+async function isAdminSession(token) {
+  if (!token) return false;
+
+  try {
+    const { data, error } = await getSupabaseClient().auth.getUser(token);
+    return !error &&
+      Boolean(data.user?.email_confirmed_at) &&
+      data.user.email?.toLowerCase() === ADMIN_EMAIL;
+  } catch {
+    return false;
+  }
+}
+
+function publicSummary(summary) {
+  if (!summary) return null;
+
+  return {
+    syncedCount: summary.syncedCount,
+    qualifiedCount: summary.qualifiedCount,
+    unqualifiedCount: summary.unqualifiedCount,
+    errorCount: Array.isArray(summary.errors) ? summary.errors.length : 0
+  };
+}
+
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -24,8 +62,18 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
-  const isCronTrigger =
-    Boolean(req.headers['x-vercel-cron']) || req.query?.cron === '1';
+  const isCronTrigger = req.method === 'GET' && req.query?.cron === '1';
+  const token = typeof req.headers.authorization === 'string'
+    ? /^Bearer (\S+)$/i.exec(req.headers.authorization)?.[1]
+    : undefined;
+
+  if (isCronTrigger && !matchesCronSecret(token)) {
+    return res.status(401).json({ error: 'Cron authentication required.' });
+  }
+
+  if (req.method === 'POST' && !(await isAdminSession(token))) {
+    return res.status(401).json({ error: 'Sign in with the LeadOS owner’s verified Supabase account to sync Meta leads.' });
+  }
 
   // GET status (or cron execution)
   if (req.method === 'GET' && !isCronTrigger) {
@@ -42,7 +90,7 @@ export default async function handler(req, res) {
 
       if (data) {
         lastSyncedAt = data.last_synced_at;
-        lastSyncSummary = data.last_sync_summary;
+        lastSyncSummary = publicSummary(data.last_sync_summary);
       }
     } catch {
       // Table may not exist yet before migration
@@ -80,10 +128,9 @@ export default async function handler(req, res) {
           });
         }
         const schema = await getFormSchema(formId, accessToken);
-        const saved = await upsertMetaLead(rawLead, schema);
+        await upsertMetaLead(rawLead, schema);
         return res.status(200).json({
           status: 'SINGLE_LEAD_SYNCED',
-          lead: saved,
           lastSyncedAt: new Date().toISOString()
         });
       }
@@ -93,11 +140,12 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         status: 'SYNC_COMPLETE',
-        ...summary
+        ...publicSummary(summary),
+        lastSyncedAt: summary.lastSyncedAt
       });
     } catch (err) {
       console.error('[meta-sync] Sync failed:', err);
-      return res.status(500).json({ error: err.message || 'Meta sync failed' });
+      return res.status(500).json({ error: 'Meta sync failed.' });
     }
   }
 
