@@ -153,7 +153,12 @@ export default function Integrations() {
           lastSyncSummary: data
         }));
         await triggerManualSync();
-        showToast(`Synced ${data.syncedCount || 0} Meta leads (${data.qualifiedCount || 0} qualified).`);
+        if (Array.isArray(data.errors) && data.errors.length > 0) {
+          const firstErr = data.errors[0];
+          showToast(`Sync error (${firstErr.formId}): ${firstErr.message}`);
+        } else {
+          showToast(`Synced ${data.syncedCount || 0} Meta leads (${data.qualifiedCount || 0} qualified).`);
+        }
       }
     } catch (err: any) {
       showToast(err?.message || 'Network error while syncing Meta leads.');
