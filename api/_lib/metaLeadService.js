@@ -384,6 +384,46 @@ export function evaluateQualification(formId, extracted) {
   };
 }
 
+const STORED_SYNC_ERROR_LIMIT = 25;
+const SYNC_ERROR_MESSAGE_LIMIT = 300;
+
+/**
+ * Bound a sync error for storage and API responses.
+ * Drops known secrets and token query params before truncating.
+ */
+export function redactSyncErrorMessage(message) {
+  let text = String(message || 'Unknown error');
+  const secrets = [
+    process.env.META_ACCESS_TOKEN,
+    process.env.META_APP_SECRET,
+    process.env.META_WEBHOOK_VERIFY_TOKEN,
+    process.env.CRON_SECRET,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY
+  ].filter((value) => typeof value === 'string' && value.length >= 8);
+
+  for (const secret of secrets) {
+    if (text.includes(secret)) text = text.split(secret).join('[redacted]');
+  }
+
+  return text
+    .replace(/access_token=[^&\s]+/gi, 'access_token=[redacted]')
+    .replace(/bearer\s+\S+/gi, 'Bearer [redacted]')
+    .slice(0, SYNC_ERROR_MESSAGE_LIMIT);
+}
+
+function formatIngestRpcError(error) {
+  // Code and hint stay ahead of details so the 300-character sync cap keeps
+  // the Postgres diagnostic when `details` is a long row dump.
+  const parts = [];
+  if (error?.code) parts.push(`code=${error.code}`);
+  parts.push(error?.message || 'Unknown Supabase error');
+  if (error?.hint) parts.push(`hint=${error.hint}`);
+  if (error?.details) parts.push(`details=${error.details}`);
+  return parts.join('; ');
+}
+
 /**
  * Map a Meta Graph API lead object into LeadOS Engine's `leads` row and upsert by `meta_lead_id`.
  */
@@ -443,7 +483,9 @@ export async function upsertMetaLead(rawLead, schema) {
     .rpc('ingest_leados_lead', { lead_payload: row });
 
   if (error) {
-    throw new Error(`Supabase upsert failed for meta_lead_id=${metaLeadId}: ${error.message}`);
+    throw new Error(
+      `Supabase upsert failed for meta_lead_id=${metaLeadId}: ${formatIngestRpcError(error)}`
+    );
   }
 
   return {
@@ -479,32 +521,52 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
 
       let formCount = 0;
       for (const rawLead of rawLeads) {
-        if (!rawLead.form_id) rawLead.form_id = formId;
-        const result = await upsertMetaLead(rawLead, schema);
-        formCount++;
-        summary.syncedCount++;
-        if (result.isQualified === true) summary.qualifiedCount++;
-        if (result.isQualified === false) summary.unqualifiedCount++;
+        try {
+          if (!rawLead.form_id) rawLead.form_id = formId;
+          const result = await upsertMetaLead(rawLead, schema);
+          formCount++;
+          summary.syncedCount++;
+          if (result.isQualified === true) summary.qualifiedCount++;
+          if (result.isQualified === false) summary.unqualifiedCount++;
+        } catch (leadErr) {
+          // One bad lead must not abort the rest of this form.
+          summary.errors.push({
+            formId,
+            metaLeadId: rawLead?.id || null,
+            message: redactSyncErrorMessage(leadErr?.message)
+          });
+        }
       }
 
       summary.forms[formId] = { fetched: rawLeads.length, upserted: formCount };
     } catch (err) {
-      summary.errors.push({ formId, message: err.message });
+      summary.errors.push({
+        formId,
+        metaLeadId: null,
+        message: redactSyncErrorMessage(err?.message)
+      });
     }
   }
 
+  const errorCount = summary.errors.length;
+  summary.errorCount = errorCount;
+
   const nowIso = new Date().toISOString();
-  const supabase = getSupabaseClient();
   try {
+    const supabase = getSupabaseClient();
     await supabase.from('meta_sync_state').upsert({
       id: 'default',
       last_synced_at: nowIso,
-      last_sync_summary: summary,
+      last_sync_summary: {
+        ...summary,
+        errorCount,
+        errors: summary.errors.slice(0, STORED_SYNC_ERROR_LIMIT)
+      },
       updated_at: nowIso
     });
   } catch {
     // Non-fatal if meta_sync_state table has not been migrated yet
   }
 
-  return { ...summary, lastSyncedAt: nowIso };
+  return { ...summary, errorCount, lastSyncedAt: nowIso };
 }

@@ -13,6 +13,7 @@ import {
   fetchMetaLeadById,
   getFormSchema,
   getSupabaseClient,
+  redactSyncErrorMessage,
   syncAllAllowedMetaForms,
   upsertMetaLead
 } from './_lib/metaLeadService.js';
@@ -44,12 +45,24 @@ async function isAdminSession(token) {
 function publicSummary(summary) {
   if (!summary) return null;
 
+  const errorCount = Number.isFinite(summary.errorCount)
+    ? summary.errorCount
+    : (Array.isArray(summary.errors) ? summary.errors.length : 0);
+
   return {
     syncedCount: summary.syncedCount,
     qualifiedCount: summary.qualifiedCount,
     unqualifiedCount: summary.unqualifiedCount,
-    errorCount: Array.isArray(summary.errors) ? summary.errors.length : 0
+    errorCount
   };
+}
+
+function authenticatedSyncErrors(summary) {
+  return (summary?.errors || []).slice(0, 10).map((entry) => ({
+    formId: entry.formId || null,
+    metaLeadId: entry.metaLeadId || null,
+    message: redactSyncErrorMessage(entry?.message)
+  }));
 }
 
 export default async function handler(req, res) {
@@ -140,6 +153,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         status: 'SYNC_COMPLETE',
         ...publicSummary(summary),
+        errors: authenticatedSyncErrors(summary),
         lastSyncedAt: summary.lastSyncedAt
       });
     } catch (err) {
