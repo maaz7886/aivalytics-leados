@@ -17,7 +17,7 @@ import {
   upsertMetaLead
 } from './_lib/metaLeadService.js';
 
-const ADMIN_EMAIL = 'maazpatel123@gmail.com';
+const ADMIN_EMAIL = 'maazapatel123@gmail.com';
 
 function matchesCronSecret(token) {
   const secret = process.env.CRON_SECRET;
@@ -77,12 +77,11 @@ export default async function handler(req, res) {
 
   // GET status (or cron execution)
   if (req.method === 'GET' && !isCronTrigger) {
-    const supabase = getSupabaseClient();
     let lastSyncedAt = null;
     let lastSyncSummary = null;
 
     try {
-      const { data } = await supabase
+      const { data } = await getSupabaseClient()
         .from('meta_sync_state')
         .select('last_synced_at, last_sync_summary')
         .eq('id', 'default')

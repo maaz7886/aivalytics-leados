@@ -1,6 +1,7 @@
 // api/integrations/sheet-leads.js
 // Vercel Serverless Function: High-Reliability Google Sheet → LeadOS Real-time Ingestion
 
+import { timingSafeEqual } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL =
@@ -8,15 +9,14 @@ const SUPABASE_URL =
   process.env.VITE_SUPABASE_URL ||
   'https://rremewvutfmfkawuuckl.supabase.co';
 
-const SUPABASE_KEY =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  'sb_publishable_DuGbn8VxUaGxKoQf32SEAA_W32ov9Lg';
+function hasValidApiKey(provided) {
+  const expected = process.env.LEADOS_SYNC_API_KEY;
+  if (!expected || typeof provided !== 'string') return false;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
-
-// Default Secret Key (can be configured in Vercel as LEADOS_SYNC_API_KEY)
-const EXPECTED_API_KEY = process.env.LEADOS_SYNC_API_KEY || 'aiv_sync_sec_9942a1bc';
+  const actualBytes = Buffer.from(provided);
+  const expectedBytes = Buffer.from(expected);
+  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+}
 
 function normalizeIndianPhone(raw) {
   if (!raw) return '';
@@ -70,12 +70,15 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
-  // 1. API Key Authentication Check
-  const providedKey = req.headers['x-api-key'] || req.query.apiKey;
-  if (!providedKey || providedKey !== EXPECTED_API_KEY) {
-    console.warn('[Sync API]: Unauthorized access attempt with key:', providedKey);
-    return res.status(401).json({ error: 'Unauthorized: Invalid or missing x-api-key header' });
+  if (!process.env.LEADOS_SYNC_API_KEY || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return res.status(503).json({ error: 'Google Sheets ingestion is unavailable.' });
   }
+
+  if (!hasValidApiKey(req.headers['x-api-key'])) {
+    return res.status(401).json({ error: 'Invalid or missing x-api-key header.' });
+  }
+
+  const supabase = createClient(SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 
   try {
     const body = req.body || {};
@@ -149,7 +152,7 @@ export default async function handler(req, res) {
           throw new Error('Both phone and email are missing. Cannot ingest lead without contact info.');
         }
 
-        const metaLeadId = String(row.metaLeadId || row.meta_lead_id || row['Lead ID'] || row['Meta Lead ID'] || '').trim();
+        const metaLeadId = String(row.metaLeadId || row.meta_lead_id || row.lead_id || row['Lead ID'] || row['Meta Lead ID'] || '').trim();
         const campaignName = row.campaignName || row.metaCampaign || row.meta_campaign || row['Campaign Name'] || 'Meta Lead Ads';
         const adSetName = row.adSetName || row.metaAdSet || row.meta_ad_set || row['Ad Set Name'] || '';
         const adName = row.adName || row.metaAd || row.meta_ad || row['Ad Name'] || '';
@@ -174,86 +177,9 @@ export default async function handler(req, res) {
           }
         });
 
-        // 4. DEDUPLICATION CHECK
-        let existingLead = null;
-
-        // A. Match on Meta Lead ID if available
-        if (metaLeadId) {
-          const { data: byMetaId } = await supabase
-            .from('leads')
-            .select('*')
-            .eq('meta_lead_id', metaLeadId)
-            .limit(1)
-            .maybeSingle();
-          if (byMetaId) existingLead = byMetaId;
-        }
-
-        // B. Match on Phone if not found
-        if (!existingLead && phone) {
-          const { data: byPhone } = await supabase
-            .from('leads')
-            .select('*')
-            .eq('phone', phone)
-            .limit(1)
-            .maybeSingle();
-          if (byPhone) existingLead = byPhone;
-        }
-
-        // C. Match on Email if not found
-        if (!existingLead && email) {
-          const { data: byEmail } = await supabase
-            .from('leads')
-            .select('*')
-            .eq('email', email)
-            .limit(1)
-            .maybeSingle();
-          if (byEmail) existingLead = byEmail;
-        }
-
         const nowIso = new Date().toISOString();
-
-        if (existingLead) {
-          // Merge / Update without creating a duplicate record
-          const mergedAnswers = {
-            ...(existingLead.form_answers || {}),
-            ...formAnswers
-          };
-
-          const updatePayload = {
-            form_answers: mergedAnswers,
-            meta_campaign: existingLead.meta_campaign || campaignName,
-            meta_ad_set: existingLead.meta_ad_set || adSetName,
-            meta_ad: existingLead.meta_ad || adName,
-            form_name: existingLead.form_name || formName,
-            updated_at: nowIso
-          };
-
-          if (metaLeadId && !existingLead.meta_lead_id) {
-            updatePayload.meta_lead_id = metaLeadId;
-          }
-
-          await supabase.from('leads').update(updatePayload).eq('id', existingLead.id);
-
-          // Write timeline event for update
-          await supabase.from('lead_timeline').insert({
-            id: `evt-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-            lead_id: existingLead.id,
-            event_type: 'synced_from_sheet',
-            performed_by: 'System',
-            performed_by_name: 'Google Sheet Sync',
-            details: { action: 'duplicate_merged', source: 'Google Sheet', metaLeadId, campaign: campaignName }
-          }).catch(() => {});
-
-          results.push({
-            rowId,
-            status: 'Synced',
-            leadId: existingLead.id,
-            action: 'merged_duplicate',
-            assignedTo: existingLead.assigned_salesperson
-          });
-          successCount++;
-          continue;
-        }
+        const capturedMs = Date.parse(row.createdTime || row.created_time || '');
+        const capturedAt = Number.isFinite(capturedMs) ? new Date(capturedMs).toISOString() : nowIso;
 
         // 5. AUTO-ASSIGN LOGIC (Respecting Daily Capacity)
         // Find an active rep who has not exceeded today's capacity
@@ -305,13 +231,28 @@ export default async function handler(req, res) {
           last_contacted: 'Not Contacted',
           fit_score: 85,
           intent_score: 85,
-          date_captured: nowIso,
-          created_at: nowIso,
+          date_captured: capturedAt,
+          created_at: capturedAt,
           updated_at: nowIso
         };
 
-        const { error: insertErr } = await supabase.from('leads').insert(insertPayload);
+        const { data: saved, error: insertErr } = await supabase
+          .rpc('ingest_leados_lead', { lead_payload: insertPayload })
+          .single();
         if (insertErr) throw insertErr;
+
+        if (!saved.inserted) {
+          repTodayCounts[assignedRep] = Math.max(0, (repTodayCounts[assignedRep] || 0) - 1);
+          results.push({
+            rowId,
+            status: 'Synced',
+            leadId: saved.lead_id,
+            action: 'merged_duplicate',
+            assignedTo: saved.assigned_to
+          });
+          successCount++;
+          continue;
+        }
 
         // 6. Write Timeline Audit Entries
         await supabase.from('lead_timeline').insert([

@@ -1,8 +1,8 @@
 // src/pages/auth/SignIn.tsx
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import { useNavigate } from "react-router-dom";
-import { useApp, adminUser, canManageLeads } from "../../context/AppContext";
+import { useApp, canManageLeads } from "../../context/AppContext";
 import { getFriendlyErrorMessage } from "../../utils/friendlyError";
 import { ArrowLeft, CheckCircle2, AlertCircle, Mail, Lock } from "lucide-react";
 import { Button } from "../../components/ui/Button";
@@ -21,132 +21,50 @@ export default function SignIn() {
   const [resetLoading, setResetLoading] = useState(false);
 
   const navigate = useNavigate();
-  const { setCurrentUser, setAdminWitnessRep, salespeople } = useApp();
+  const { currentUser, authAccessDenied } = useApp();
 
-  // Handle successful verified authentication
-  const handleSessionEstablished = async (userEmail: string) => {
-    setAdminWitnessRep(null);
-    const cleanEmail = userEmail.trim().toLowerCase();
+  useEffect(() => {
+    if (!currentUser) return;
+    const redirect = new URLSearchParams(window.location.search).get('redirect') || '';
+    const valid = redirect?.startsWith('/') && !redirect.startsWith('//') && !redirect.startsWith('/auth');
 
-    // Check if user is a registered salesperson or admin
-    const repMatch = salespeople.find(
-      (s) =>
-        s.email.toLowerCase() === cleanEmail ||
-        s.email.toLowerCase().split('@')[0] === cleanEmail ||
-        s.name.toLowerCase() === cleanEmail
-    );
-
-    const params = new URLSearchParams(window.location.search);
-    const redirectUrl = params.get('redirect');
-    const validRedirect = redirectUrl && redirectUrl.startsWith('/') && !redirectUrl.startsWith('/auth') ? redirectUrl : null;
-
-    if (repMatch) {
-      setCurrentUser(repMatch);
-      const isRepAllowedRedirect =
-        validRedirect &&
-        (validRedirect.startsWith('/today') ||
-          validRedirect.startsWith('/programs') ||
-          (canManageLeads(repMatch) && validRedirect.startsWith('/leads')));
-      navigate(isRepAllowedRedirect ? validRedirect : "/today");
-    } else {
-      setCurrentUser(adminUser);
-      navigate(validRedirect || "/dashboard");
+    if (currentUser.role === 'Admin') {
+      navigate(valid ? redirect : '/dashboard', { replace: true });
+      return;
     }
-  };
 
-  // 2. Real Password Authentication (Strictly enforced, no bypass)
+    const allowed = valid && (redirect.startsWith('/today') || redirect.startsWith('/programs') ||
+      (canManageLeads(currentUser) && redirect.startsWith('/leads')));
+    navigate(allowed ? redirect : '/today', { replace: true });
+  }, [currentUser, navigate]);
+
+  useEffect(() => {
+    if (authAccessDenied) {
+      setError('This account is not registered for LeadOS access.');
+      setLoading(false);
+    }
+  }, [authAccessDenied]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !password) {
-      setError("Please enter both email and password.");
+      setError('Please enter both email and password.');
       return;
     }
 
     setError(null);
     setLoading(true);
-
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanPassword = password.trim();
-
-    // 1. Check Admin credentials
-    const isAdminEmail =
-      cleanEmail === "maazpatel123@gmail.com" ||
-      cleanEmail === "admin@aivalytics.io" ||
-      cleanEmail === "maaz@aivalytics.io";
-
-    if (isAdminEmail) {
-      if (cleanPassword === "Maaz@7886") {
-        setLoading(false);
-        await handleSessionEstablished("maazpatel123@gmail.com");
-        return;
-      } else {
-        setLoading(false);
-        setError("Invalid email or password. Please try again.");
-        return;
-      }
-    }
-
-    // 2. Check registered sales reps (must provide valid rep password)
-    const repMatch = salespeople.find(
-      (s) => {
-        const sEmail = s.email.toLowerCase();
-        const sName = s.name.toLowerCase();
-        const sPrefix = sEmail.split('@')[0];
-        if (cleanEmail === sEmail || cleanEmail === sPrefix || cleanEmail === sName) return true;
-        // Aliases for Khurram / Qurrat
-        if ((sName.includes('khurram') || sName.includes('qurrat')) && (cleanEmail === 'khurram' || cleanEmail === 'qurrat' || cleanEmail === 'khurram@aivalytics.io' || cleanEmail === 'qurrat@aivalytics.io')) return true;
-        // Aliases for Yameen / Yamin
-        if ((sName.includes('yameen') || sName.includes('yamin')) && (cleanEmail === 'yamin' || cleanEmail === 'yameen' || cleanEmail === 'yamin@aivalytics.io' || cleanEmail === 'yameen@aivalytics.io')) return true;
-        return false;
-      }
-    );
-
-    if (repMatch) {
-      const repKey = repMatch.name.toLowerCase().split(' ')[0];
-      const validRepPasswords = [
-        `${repKey}@123`,
-        `${repKey}123`,
-        'khurram@123',
-        'khurram123',
-        'qurrat@123',
-        'qurrat123',
-        'yamin@123',
-        'yamin123',
-        'yameen@123',
-        'yameen123',
-        'sales@123',
-        'sales123'
-      ];
-      if (validRepPasswords.includes(cleanPassword.toLowerCase())) {
-        setLoading(false);
-        await handleSessionEstablished(repMatch.email);
-        return;
-      } else {
-        setLoading(false);
-        setError("Invalid email or password. Please try again.");
-        return;
-      }
-    }
-
-    // 3. Fallback to Supabase authentication if configured
     try {
-      const { data, error: authError } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password: cleanPassword
+      const { error: authError } = await supabase.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password
       });
-
-      if (!authError && data?.user?.email) {
-        setLoading(false);
-        await handleSessionEstablished(data.user.email);
-        return;
-      }
+      if (authError) setError(getFriendlyErrorMessage(authError, 'Could not sign in.'));
     } catch {
-      // Supabase is offline
+      setError('Could not sign in. Check your connection and try again.');
+    } finally {
+      setLoading(false);
     }
-
-    // Unrecognized credentials
-    setLoading(false);
-    setError("Invalid email or password. Please try again.");
   };
 
   // 3. Google Sign-In
@@ -157,7 +75,7 @@ export default function SignIn() {
       const { error: oAuthError } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: window.location.origin + '/dashboard'
+          redirectTo: window.location.href
         }
       });
       if (oAuthError) {

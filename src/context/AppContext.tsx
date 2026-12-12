@@ -1237,6 +1237,8 @@ interface AppContextType {
   // Sales Team & Role Management
   salespeople: Salesperson[];
   currentUser: Salesperson | null;
+  authReady: boolean;
+  authAccessDenied: boolean;
   setCurrentUser: (user: Salesperson | null) => void;
   salespersonFilter: string;
   setSalespersonFilter: (filter: string) => void;
@@ -1317,21 +1319,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Initialize master state from localStorage or fall back to initial dataset
-  const [masterLeads, setMasterLeads] = useState<Lead[]>(() => {
-    const saved = localStorage.getItem('AIVALYTICS_LEADS');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map(normalizeLeadArchitecture);
-        }
-      } catch (e) {
-        console.error('Error loading saved leads:', e);
-      }
-    }
-    return initialLeads.map(normalizeLeadArchitecture);
-  });
+  const [masterLeads, setMasterLeads] = useState<Lead[]>([]);
 
   const [adminWitnessRep, setAdminWitnessRep] = useState<string | null>(null);
 
@@ -1416,28 +1404,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return initialSalespeople;
   });
 
-  const [currentUser, setCurrentUserState] = useState<Salesperson | null>(() => {
-    // Always clear persistent localStorage auth keys so pasting links in a new tab/session requires login
-    localStorage.removeItem('aivalytics_active_user');
-    localStorage.removeItem('aivalytics_demo_user');
+  const [currentUser, setCurrentUserState] = useState<Salesperson | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authAccessDenied, setAuthAccessDenied] = useState(false);
+  const salespeopleRef = React.useRef(salespeople);
+  salespeopleRef.current = salespeople;
 
-    const saved = sessionStorage.getItem('aivalytics_active_user');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && parsed.email && (parsed.role === 'Admin' || parsed.role === 'Salesperson')) {
-          if (['Alex Rivera', 'Sarah Chen', 'Marcus Vance', 'Priya Sharma', 'David Kim'].includes(parsed.name)) {
-            const migratedName = migrateRepName(parsed.name);
-            const match = initialSalespeople.find((s) => s.name === migratedName) || initialSalespeople[0];
-            sessionStorage.setItem('aivalytics_active_user', JSON.stringify(match));
-            return match;
+  useEffect(() => {
+    let revision = 0;
+    let active = true;
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') return;
+      const request = ++revision;
+      // Auth locks must be released before using the Supabase client again.
+      setTimeout(async () => {
+        if (!active || request !== revision) return;
+        let user = null;
+
+        if (session?.user?.email) {
+          try {
+            const { data, error } = await supabase.rpc('current_leados_access').maybeSingle();
+            if (!error && data?.user_role === 'admin') {
+              user = { ...adminUser, email: session.user.email };
+            } else if (!error && data?.user_role === 'sales') {
+              const name = data.salesperson?.trim().toLowerCase();
+              const rep = salespeopleRef.current.find((person) => person.name.trim().toLowerCase() === name);
+              if (rep) user = { ...rep, email: session.user.email, role: 'Salesperson' };
+            }
+          } catch {
+            // Leave access closed until the verified session and roster can be read.
           }
-          return parsed;
         }
-      } catch {}
-    }
-    return null;
-  });
+
+        if (!active || request !== revision) return;
+        setCurrentUserState(user);
+        setAuthAccessDenied(Boolean(session && !user));
+        setAuthReady(true);
+      }, 0);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const [salespersonFilter, setSalespersonFilter] = useState<string>('All');
 
@@ -1604,13 +1615,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setCurrentUser = (user: Salesperson | null) => {
     setCurrentUserState(user);
-    localStorage.removeItem('aivalytics_active_user');
-    localStorage.removeItem('aivalytics_demo_user');
-    if (user) {
-      sessionStorage.setItem('aivalytics_active_user', JSON.stringify(user));
-    } else {
-      sessionStorage.removeItem('aivalytics_active_user');
-    }
   };
 
   const addSalesperson = (repData: Omit<Salesperson, 'id'>) => {
@@ -1784,11 +1788,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // Sync state to localStorage on changes
-  useEffect(() => {
-    localStorage.setItem('AIVALYTICS_LEADS', JSON.stringify(masterLeads));
-  }, [masterLeads]);
-
   useEffect(() => {
     localStorage.setItem('AIVALYTICS_PROGRAMS', JSON.stringify(programs));
   }, [programs]);
@@ -1805,13 +1804,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('AIVALYTICS_DAILY_CALL_GOAL', String(dailyCallGoal));
   }, [dailyCallGoal]);
 
-  // Initial Supabase DB Sync on mount if connected
+  // Refresh the lead pool only for the verified account.
+  const signedInEmail = currentUser?.email;
   useEffect(() => {
+    setMasterLeads([]);
+    if (!signedInEmail) return;
+    let active = true;
+
     async function syncSupabaseOnBoot() {
       const dbLeads = await fetchLeadsFromSupabase();
-      if (dbLeads && dbLeads.length > 0) {
+      if (!active) return;
+      if (dbLeads) {
         setMasterLeads(dbLeads);
-        localStorage.setItem('AIVALYTICS_LEADS', JSON.stringify(dbLeads));
 
         // Reconstruct call activities from dbLeads callNotesHistory
         const dbActivities: CallActivity[] = [];
@@ -1870,10 +1874,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     syncSupabaseOnBoot();
-  }, []);
+    return () => { active = false; };
+  }, [signedInEmail]);
 
   // Real-time cross-platform database subscription
   useEffect(() => {
+    if (!signedInEmail) return;
+    let active = true;
     const channel = supabase
       .channel('schema-db-changes')
       .on(
@@ -1881,7 +1888,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         { event: '*', schema: 'public', table: 'leads' },
         async () => {
           const freshLeads = await fetchLeadsFromSupabase();
-          if (freshLeads && freshLeads.length > 0) {
+          if (active && freshLeads) {
             setMasterLeads(freshLeads);
           }
         }
@@ -1909,9 +1916,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .subscribe();
 
     return () => {
+      active = false;
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [signedInEmail]);
 
   const bulkAddLeads = (newLeads: Lead[]) => {
     setMasterLeads((prev) => [...newLeads, ...prev]);
@@ -3058,6 +3066,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Sales Team & Role Management
         salespeople,
         currentUser,
+        authReady,
+        authAccessDenied,
         setCurrentUser,
         salespersonFilter,
         setSalespersonFilter,
