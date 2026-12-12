@@ -27,7 +27,22 @@ export default function Integrations() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [copiedMetaWebhook, setCopiedMetaWebhook] = useState(false);
   const [copiedSchema, setCopiedSchema] = useState(false);
+
+  // Meta Lead Ads Direct Sync State
+  const [isSyncingMeta, setIsSyncingMeta] = useState(false);
+  const [metaSyncState, setMetaSyncState] = useState<{
+    configured: boolean;
+    webhookConfigured: boolean;
+    lastSyncedAt: string | null;
+    lastSyncSummary: any;
+  }>({
+    configured: false,
+    webhookConfigured: false,
+    lastSyncedAt: null,
+    lastSyncSummary: null
+  });
 
   // Supabase Database Connection State
   const initialCreds = getDatabaseCredentials();
@@ -91,10 +106,51 @@ export default function Integrations() {
       }
     };
     runCheck();
+    fetch('/api/meta-sync')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (isMounted && data) {
+          setMetaSyncState({
+            configured: Boolean(data.configured),
+            webhookConfigured: Boolean(data.webhookConfigured),
+            lastSyncedAt: data.lastSyncedAt || null,
+            lastSyncSummary: data.lastSyncSummary || null
+          });
+        }
+      })
+      .catch(() => {});
     return () => {
       isMounted = false;
     };
   }, []);
+
+  const handleSyncMetaLeads = async () => {
+    setIsSyncingMeta(true);
+    try {
+      const res = await fetch('/api/meta-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limitPerForm: 100 })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Meta Lead Ads sync failed.');
+      } else {
+        setMetaSyncState((prev) => ({
+          ...prev,
+          configured: true,
+          lastSyncedAt: data.lastSyncedAt || new Date().toISOString(),
+          lastSyncSummary: data
+        }));
+        await triggerManualSync();
+        showToast(`Synced ${data.syncedCount || 0} Meta leads (${data.qualifiedCount || 0} qualified).`);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Network error while syncing Meta leads.');
+    } finally {
+      setIsSyncingMeta(false);
+    }
+  };
 
   const handleConnectDb = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,6 +347,90 @@ function setupLeadOSSync() {
           </div>
           <div className="text-[12px] text-[#6B6B66]">
             Listening for `payment.captured`
+          </div>
+        </div>
+      </div>
+
+      {/* Direct Meta Lead Ads Integration (Graph API v23.0) */}
+      <div className="p-5 bg-white border border-[#E6E6E3] rounded-lg space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#E6E6E3] pb-3.5">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-[15px] font-semibold text-[#1F1F1D]">
+                Meta Lead Ads Direct Integration (Graph API v23.0)
+              </h2>
+              <span
+                className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                  metaSyncState.configured
+                    ? 'bg-[#DDF4E4] text-[#17673A] border-[#C3ECD0]'
+                    : 'bg-[#FFF0D6] text-[#8A4B00] border-[#FFE2A8]'
+                }`}
+              >
+                {metaSyncState.configured ? 'Token Active' : 'Env Vars Pending'}
+              </span>
+            </div>
+            <p className="text-[12px] text-[#6B6B66] mt-0.5">
+              Ad Account <code className="font-mono text-[#1F1F1D]">act_1594915960650392</code> · Page{' '}
+              <code className="font-mono text-[#1F1F1D]">1207671689106611</code> · Forms{' '}
+              <code className="font-mono text-[#3B4BDB]">1071146909171296</code> &{' '}
+              <code className="font-mono text-[#3B4BDB]">1018919600692546</code>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="text-[11px] text-[#6B6B66]">Last Meta Sync</div>
+              <div className="text-[12px] font-semibold text-[#1F1F1D] tabular-nums">
+                {metaSyncState.lastSyncedAt
+                  ? new Date(metaSyncState.lastSyncedAt).toLocaleString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit'
+                    })
+                  : 'Never synced'}
+              </div>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={handleSyncMetaLeads}
+              disabled={isSyncingMeta}
+              className="flex items-center gap-2 text-[13px] shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingMeta ? 'animate-spin' : ''}`} />
+              <span>{isSyncingMeta ? 'Syncing Meta...' : 'Sync Meta Leads'}</span>
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
+          <div className="p-3 bg-[#FAFAF9] border border-[#E6E6E3] rounded-[6px] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-[#6B6B66]">Meta Webhook Callback URL</div>
+              <div className="font-mono text-[12px] text-[#1F1F1D] truncate">
+                https://aivalytics-leados.vercel.app/api/meta-webhook
+              </div>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                navigator.clipboard.writeText('https://aivalytics-leados.vercel.app/api/meta-webhook');
+                setCopiedMetaWebhook(true);
+                setTimeout(() => setCopiedMetaWebhook(false), 2000);
+              }}
+              className="h-7 text-xs shrink-0"
+            >
+              {copiedMetaWebhook ? <Check className="w-3.5 h-3.5 text-[#17673A]" /> : <Copy className="w-3.5 h-3.5" />}
+            </Button>
+          </div>
+
+          <div className="p-3 bg-[#FAFAF9] border border-[#E6E6E3] rounded-[6px] space-y-0.5">
+            <div className="text-[11px] font-medium text-[#6B6B66]">Deduplication & Normalization</div>
+            <div className="text-[12px] text-[#1F1F1D]">
+              Upserts by <code className="font-mono text-[#3B4BDB]">meta_lead_id</code> · 6h form option cache · Auto-evaluates ₹15k Qualified rules
+            </div>
           </div>
         </div>
       </div>

@@ -1,0 +1,513 @@
+// api/_lib/metaLeadService.js
+// Shared Meta Lead Ads (Graph API v23.0) ingestion, option-label normalization,
+// qualification evaluation, and Supabase upsert service.
+
+import crypto from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
+
+export const GRAPH_API_VERSION = 'v23.0';
+export const GRAPH_BASE_URL = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
+export const META_AD_ACCOUNT_ID = 'act_1594915960650392';
+export const META_PAGE_ID = '1207671689106611';
+
+export const ALLOWED_FORM_IDS = [
+  '1071146909171296', // Main AI-Native PM (120252942971300763) & Image Test (120253883038020763)
+  '1018919600692546'  // ₹15k Off Qualified (120253890925720763)
+];
+
+export const QUALIFIED_FORM_ID = '1018919600692546';
+const SCHEMA_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+// In-memory 6-hour TTL cache per warm serverless container
+const memorySchemaCache = new Map();
+
+export function getSupabaseClient() {
+  const url =
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    'https://rremewvutfmfkawuuckl.supabase.co';
+
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    'sb_publishable_DuGbn8VxUaGxKoQf32SEAA_W32ov9Lg';
+
+  return createClient(url, key);
+}
+
+/**
+ * Verify Meta X-Hub-Signature-256 header against raw request body using META_APP_SECRET.
+ */
+export function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
+  if (!appSecret || !signatureHeader || !rawBody) return false;
+  const expectedPrefix = 'sha256=';
+  if (!signatureHeader.startsWith(expectedPrefix)) return false;
+
+  const providedHex = signatureHeader.slice(expectedPrefix.length).trim();
+  const computedHex = crypto
+    .createHmac('sha256', appSecret)
+    .update(rawBody)
+    .digest('hex');
+
+  const providedBuf = Buffer.from(providedHex, 'hex');
+  const computedBuf = Buffer.from(computedHex, 'hex');
+  if (providedBuf.length !== computedBuf.length) return false;
+
+  return crypto.timingSafeEqual(providedBuf, computedBuf);
+}
+
+/**
+ * Build a lookup structure from Meta form questions:
+ * - byFieldKey: { [question.key]: { label, options: { [opt.key]: opt.value } } }
+ * - flatOptionMap: { [opt.key]: opt.value }
+ */
+export function buildOptionMapFromQuestions(questions = []) {
+  const byFieldKey = {};
+  const flatOptionMap = {};
+
+  for (const q of questions) {
+    const qKey = String(q.key || '').trim();
+    const qLabel = String(q.label || q.key || '').trim();
+    const opts = {};
+
+    for (const opt of q.options || []) {
+      const optKey = String(opt.key || '').trim();
+      const optVal = String(opt.value || opt.key || '').trim();
+      if (optKey) {
+        opts[optKey] = optVal;
+        flatOptionMap[optKey] = optVal;
+      }
+    }
+
+    if (qKey) {
+      byFieldKey[qKey] = { label: qLabel, options: opts };
+    }
+  }
+
+  return { byFieldKey, flatOptionMap };
+}
+
+/**
+ * Fetch and cache (6-hour TTL) a form's question/option schema from Graph API v23.0.
+ */
+export async function getFormSchema(formId, accessToken) {
+  const now = Date.now();
+  const cached = memorySchemaCache.get(formId);
+  if (cached && now - cached.cachedAt < SCHEMA_CACHE_TTL_MS) {
+    return cached.schema;
+  }
+
+  const supabase = getSupabaseClient();
+
+  // Check Supabase cache table if migration has been applied
+  try {
+    const { data: dbRow, error } = await supabase
+      .from('meta_form_schemas')
+      .select('option_map, cached_at')
+      .eq('form_id', formId)
+      .maybeSingle();
+
+    if (!error && dbRow?.option_map && dbRow?.cached_at) {
+      const age = now - new Date(dbRow.cached_at).getTime();
+      if (age < SCHEMA_CACHE_TTL_MS) {
+        memorySchemaCache.set(formId, { schema: dbRow.option_map, cachedAt: now });
+        return dbRow.option_map;
+      }
+    }
+  } catch {
+    // Table may not exist yet; continue to Graph API fetch
+  }
+
+  if (!accessToken) {
+    return { byFieldKey: {}, flatOptionMap: {} };
+  }
+
+  const url = `${GRAPH_BASE_URL}/${encodeURIComponent(formId)}?fields=questions&access_token=${encodeURIComponent(accessToken)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Meta Graph API schema fetch failed (${res.status}) for form ${formId}: ${errText}`);
+  }
+
+  const json = await res.json();
+  const questions = Array.isArray(json.questions) ? json.questions : [];
+  const schema = buildOptionMapFromQuestions(questions);
+
+  memorySchemaCache.set(formId, { schema, cachedAt: now });
+
+  // Persist to Supabase cache if available
+  try {
+    await supabase.from('meta_form_schemas').upsert({
+      form_id: formId,
+      option_map: schema,
+      questions,
+      cached_at: new Date(now).toISOString()
+    });
+  } catch {
+    // Non-fatal if cache table doesn't exist
+  }
+
+  return schema;
+}
+
+/**
+ * Fetch full lead details from Meta Graph API v23.0.
+ */
+export async function fetchMetaLeadById(leadgenId, accessToken) {
+  const fields = [
+    'id',
+    'created_time',
+    'ad_id',
+    'ad_name',
+    'adset_id',
+    'adset_name',
+    'campaign_id',
+    'campaign_name',
+    'form_id',
+    'field_data'
+  ].join(',');
+
+  const url = `${GRAPH_BASE_URL}/${encodeURIComponent(leadgenId)}?fields=${fields}&access_token=${encodeURIComponent(accessToken)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Meta Graph API lead fetch failed (${res.status}) for lead ${leadgenId}: ${errText}`);
+  }
+  return await res.json();
+}
+
+/**
+ * Fetch recent leads for a form from Meta Graph API v23.0 (used by backfill & fallback sync).
+ */
+export async function fetchRecentFormLeads(formId, accessToken, limit = 100) {
+  const fields = [
+    'id',
+    'created_time',
+    'ad_id',
+    'ad_name',
+    'adset_id',
+    'adset_name',
+    'campaign_id',
+    'campaign_name',
+    'form_id',
+    'field_data'
+  ].join(',');
+
+  const allLeads = [];
+  let nextUrl = `${GRAPH_BASE_URL}/${encodeURIComponent(formId)}/leads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+
+  while (nextUrl && allLeads.length < limit) {
+    const res = await fetch(nextUrl);
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Meta Graph API form leads fetch failed (${res.status}) for form ${formId}: ${errText}`);
+    }
+    const json = await res.json();
+    if (Array.isArray(json.data)) {
+      allLeads.push(...json.data);
+    }
+    nextUrl = json.paging?.next || null;
+  }
+
+  return allLeads.slice(0, limit);
+}
+
+/**
+ * Normalize Indian / international phone numbers cleanly.
+ */
+function normalizePhone(raw) {
+  if (!raw) return '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  return digits ? `+${digits}` : '';
+}
+
+/**
+ * Translate an internal option key (e.g., o0, o1, working_professional) to its human label.
+ */
+function translateOptionValue(fieldKey, rawVal, schema) {
+  if (rawVal === undefined || rawVal === null) return '';
+  const strVal = String(rawVal).trim();
+  const fieldMeta = schema?.byFieldKey?.[fieldKey];
+
+  if (fieldMeta?.options?.[strVal]) {
+    return fieldMeta.options[strVal];
+  }
+  if (schema?.flatOptionMap?.[strVal]) {
+    return schema.flatOptionMap[strVal];
+  }
+
+  // Case-insensitive lookup in field options
+  if (fieldMeta?.options) {
+    const lower = strVal.toLowerCase();
+    for (const [k, v] of Object.entries(fieldMeta.options)) {
+      if (k.toLowerCase() === lower) return v;
+    }
+  }
+
+  return strVal;
+}
+
+/**
+ * Normalize Meta's `field_data` array into readable question/answer pairs + standard fields.
+ */
+export function normalizeFieldData(fieldData = [], schema = { byFieldKey: {}, flatOptionMap: {} }) {
+  const answers = {};
+  const byKey = {};
+
+  for (const field of fieldData) {
+    const key = String(field.name || '').trim();
+    if (!key) continue;
+
+    const rawValues = Array.isArray(field.values) ? field.values : [];
+    const translatedValues = rawValues.map((v) => translateOptionValue(key, v, schema));
+    const displayValue = translatedValues.join(', ');
+
+    const questionLabel = schema?.byFieldKey?.[key]?.label || key;
+    answers[questionLabel] = displayValue;
+    byKey[key.toLowerCase()] = displayValue;
+  }
+
+  const pick = (...candidates) => {
+    for (const c of candidates) {
+      if (byKey[c]) return byKey[c];
+    }
+    for (const [k, v] of Object.entries(byKey)) {
+      if (candidates.some((c) => k.includes(c))) return v;
+    }
+    return '';
+  };
+
+  return {
+    answers,
+    byKey,
+    extracted: {
+      fullName: pick('full_name', 'name') || 'Meta Lead Applicant',
+      email: (pick('email', 'work_email') || '').toLowerCase(),
+      phone: normalizePhone(pick('phone_number', 'phone', 'mobile')),
+      city: pick('city', 'location'),
+      ageBracket: pick('age_bracket', 'age'),
+      currentStatus: pick('current_status', 'professional_status', 'status'),
+      workExperience: pick('work_experience', 'years_of_experience', 'experience'),
+      mainGoal: pick('main_goal', 'primary_goal', 'goal'),
+      investReadiness: pick('invest_readiness', 'investment', 'budget'),
+      startTime: pick('start_time', 'expected_timeline', 'timeline')
+    }
+  };
+}
+
+function normStr(val) {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Evaluate qualification rules for Form 1018919600692546.
+ * Never drops unqualified leads; flags is_qualified and records clear reasons.
+ */
+export function evaluateQualification(formId, extracted) {
+  if (String(formId) !== QUALIFIED_FORM_ID) {
+    return {
+      isQualified: null,
+      qualificationStatus: 'Pending Review',
+      qualificationReason: 'Standard AI-Native PM campaign form (auto-qualified for outreach).'
+    };
+  }
+
+  const failures = [];
+
+  // 1. age_bracket is 25–35, 36–45, or 46–50
+  const age = normStr(extracted.ageBracket);
+  const validAges = ['25-35', '36-45', '46-50'];
+  if (!validAges.some((a) => age.includes(a))) {
+    failures.push(`Age bracket "${extracted.ageBracket || 'Missing'}" not in 25–35, 36–45, or 46–50`);
+  }
+
+  // 2. current_status is "Working professional" or "Freelancer or founder"
+  const status = normStr(extracted.currentStatus);
+  const isValidStatus =
+    status.includes('working professional') ||
+    status.includes('freelancer or founder') ||
+    status.includes('freelancer') ||
+    status.includes('founder');
+  if (!isValidStatus) {
+    failures.push(`Current status "${extracted.currentStatus || 'Missing'}" is not Working professional / Freelancer or founder`);
+  }
+
+  // 3. work_experience is not "Less than 2 years"
+  const exp = normStr(extracted.workExperience);
+  if (!exp || exp.includes('less than 2')) {
+    failures.push(`Work experience "${extracted.workExperience || 'Missing'}" is Less than 2 years`);
+  }
+
+  // 4. main_goal is not "Just exploring"
+  const goal = normStr(extracted.mainGoal);
+  if (!goal || goal.includes('just exploring')) {
+    failures.push(`Main goal "${extracted.mainGoal || 'Missing'}" is Just exploring`);
+  }
+
+  // 5. invest_readiness is "Yes, full payment" or "Yes, with EMI"
+  const invest = normStr(extracted.investReadiness);
+  const isValidInvest =
+    invest.includes('yes, full payment') ||
+    invest.includes('yes, with emi') ||
+    invest.includes('full payment') ||
+    invest.includes('with emi');
+  if (!isValidInvest) {
+    failures.push(`Investment readiness "${extracted.investReadiness || 'Missing'}" is not Yes, full payment / Yes, with EMI`);
+  }
+
+  // 6. start_time is "This cohort" or "Within 2 months"
+  const start = normStr(extracted.startTime);
+  const isValidStart =
+    start.includes('this cohort') ||
+    start.includes('within 2 months');
+  if (!isValidStart) {
+    failures.push(`Start time "${extracted.startTime || 'Missing'}" is not This cohort / Within 2 months`);
+  }
+
+  if (failures.length === 0) {
+    return {
+      isQualified: true,
+      qualificationStatus: 'Qualified',
+      qualificationReason: 'Meets all ₹15k Off AI-Native PM qualification criteria.'
+    };
+  }
+
+  return {
+    isQualified: false,
+    qualificationStatus: 'Unqualified',
+    qualificationReason: failures.join('; ')
+  };
+}
+
+/**
+ * Map a Meta Graph API lead object into LeadOS Engine's `leads` row and upsert by `meta_lead_id`.
+ */
+export async function upsertMetaLead(rawLead, schema) {
+  const supabase = getSupabaseClient();
+  const metaLeadId = String(rawLead.id);
+  const formId = String(rawLead.form_id || '');
+  const createdTime = rawLead.created_time || new Date().toISOString();
+
+  const { answers, extracted } = normalizeFieldData(rawLead.field_data || [], schema);
+  const qual = evaluateQualification(formId, extracted);
+
+  const fitScore = qual.isQualified === true ? 92 : qual.isQualified === false ? 55 : 80;
+  const temperature = qual.isQualified === true ? 'Hot' : qual.isQualified === false ? 'Cold' : 'Warm';
+
+  const row = {
+    id: `meta-lead-${metaLeadId}`,
+    meta_lead_id: metaLeadId,
+    created_at: createdTime,
+    date_captured: createdTime,
+    full_name: extracted.fullName,
+    email: extracted.email,
+    phone: extracted.phone,
+    city: extracted.city || '',
+    country: 'India',
+    source: 'meta_lead_ads',
+    program_id: 'ai-pm',
+    program_name: 'AI-Native Product Management',
+    assigned_salesperson: 'Yameen',
+    campaign_id: rawLead.campaign_id ? String(rawLead.campaign_id) : '',
+    campaign_name: rawLead.campaign_name || '',
+    meta_campaign: rawLead.campaign_name || '',
+    adset_name: rawLead.adset_name || '',
+    meta_ad_set: rawLead.adset_name || '',
+    ad_name: rawLead.ad_name || '',
+    meta_ad: rawLead.ad_name || '',
+    form_id: formId,
+    answers,
+    professional_status: extracted.currentStatus || 'Working Professional',
+    primary_goal: extracted.mainGoal || '',
+    expected_timeline: extracted.startTime || '',
+    investment: extracted.investReadiness || '',
+    crm_stage: 'New Lead',
+    status: 'New Lead',
+    lead_temperature: temperature,
+    temperature,
+    last_contacted: 'Not Contacted',
+    fit_score: fitScore,
+    intent_score: fitScore,
+    is_qualified: qual.isQualified,
+    qualification_status: qual.qualificationStatus,
+    qualification_reason: qual.qualificationReason,
+    updated_at: new Date().toISOString()
+  };
+
+  const { error } = await supabase
+    .from('leads')
+    .upsert([row], { onConflict: 'meta_lead_id' });
+
+  if (error) {
+    throw new Error(`Supabase upsert failed for meta_lead_id=${metaLeadId}: ${error.message}`);
+  }
+
+  return {
+    metaLeadId,
+    fullName: row.full_name,
+    formId,
+    isQualified: qual.isQualified,
+    qualificationReason: qual.qualificationReason
+  };
+}
+
+/**
+ * Sync recent leads from all allowed Meta Lead Forms (backfill & fallback recovery).
+ */
+export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
+  const accessToken = process.env.META_ACCESS_TOKEN;
+  if (!accessToken) {
+    throw new Error('META_ACCESS_TOKEN environment variable is not configured on the server.');
+  }
+
+  const summary = {
+    syncedCount: 0,
+    qualifiedCount: 0,
+    unqualifiedCount: 0,
+    forms: {},
+    errors: []
+  };
+
+  for (const formId of ALLOWED_FORM_IDS) {
+    try {
+      const schema = await getFormSchema(formId, accessToken);
+      const rawLeads = await fetchRecentFormLeads(formId, accessToken, limitPerForm);
+
+      let formCount = 0;
+      for (const rawLead of rawLeads) {
+        if (!rawLead.form_id) rawLead.form_id = formId;
+        const result = await upsertMetaLead(rawLead, schema);
+        formCount++;
+        summary.syncedCount++;
+        if (result.isQualified === true) summary.qualifiedCount++;
+        if (result.isQualified === false) summary.unqualifiedCount++;
+      }
+
+      summary.forms[formId] = { fetched: rawLeads.length, upserted: formCount };
+    } catch (err) {
+      summary.errors.push({ formId, message: err.message });
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const supabase = getSupabaseClient();
+  try {
+    await supabase.from('meta_sync_state').upsert({
+      id: 'default',
+      last_synced_at: nowIso,
+      last_sync_summary: summary,
+      updated_at: nowIso
+    });
+  } catch {
+    // Non-fatal if meta_sync_state table has not been migrated yet
+  }
+
+  return { ...summary, lastSyncedAt: nowIso };
+}

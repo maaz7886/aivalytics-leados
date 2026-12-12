@@ -223,8 +223,12 @@ export interface Lead {
   metaAd: string;
   campaignId: string;
   metaLeadId?: string;
+  formId?: string;
   formName?: string;
   formAnswers?: Record<string, any>;
+  answers?: Record<string, any>;
+  isQualified?: boolean | null;
+  qualificationReason?: string;
   dateCaptured: string;
   dateOfFillingForm?: string;
   createdTime?: string;

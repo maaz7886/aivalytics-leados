@@ -1,86 +1,119 @@
 // api/meta-webhook.js
-// Vercel Serverless Function for Meta Lead Ads Webhook Ingestion
+// Vercel Serverless Function: Real-time Meta Lead Ads (Graph API v23.0) Webhook
+
+import {
+  ALLOWED_FORM_IDS,
+  fetchMetaLeadById,
+  getFormSchema,
+  upsertMetaLead,
+  verifyMetaSignature
+} from './_lib/metaLeadService.js';
+
+// Disable automatic body parsing so we can verify X-Hub-Signature-256 on exact raw bytes
+export const config = {
+  api: {
+    bodyParser: false
+  }
+};
+
+async function readRawBody(req) {
+  if (Buffer.isBuffer(req.body)) return req.body;
+  if (typeof req.body === 'string') return Buffer.from(req.body, 'utf8');
+
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 export default async function handler(req, res) {
-  // 1. GET Request: Meta Webhook Verification Challenge
+  // 1. GET: Meta Webhook Verification Challenge
   if (req.method === 'GET') {
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
 
-    const VERIFY_TOKEN = process.env.META_VERIFY_TOKEN || 'aivalytics_leados_token';
-
-    if (mode && token === VERIFY_TOKEN) {
-      console.log('META_WEBHOOK_VERIFIED');
-      return res.status(200).send(challenge);
-    } else {
-      return res.status(403).json({ error: 'Verification failed. Token mismatch.' });
+    const expectedToken = process.env.META_WEBHOOK_VERIFY_TOKEN;
+    if (!expectedToken) {
+      console.error('[meta-webhook] META_WEBHOOK_VERIFY_TOKEN is not configured.');
+      return res.status(500).json({ error: 'Webhook verify token not configured on server.' });
     }
+
+    if (mode === 'subscribe' && token === expectedToken) {
+      return res.status(200).send(challenge);
+    }
+
+    return res.status(403).json({ error: 'Forbidden: Invalid verification token.' });
   }
 
-  // 2. POST Request: Real-Time Lead Event Ingestion from Meta Ads
+  // 2. POST: Real-time `leadgen` event ingestion
   if (req.method === 'POST') {
     try {
-      const body = req.body;
+      const rawBody = await readRawBody(req);
+      const appSecret = process.env.META_APP_SECRET;
+      const signature = req.headers['x-hub-signature-256'];
 
-      if (body.object === 'page') {
-        for (const entry of body.entry || []) {
-          for (const change of entry.changes || []) {
-            if (change.field === 'leadgen') {
-              const leadgenId = change.value?.leadgen_id;
-              const formId = change.value?.form_id;
-              const pageId = change.value?.page_id;
-
-              console.log(`[Meta Lead Ingested]: LeadGen ID: ${leadgenId}, Form: ${formId}, Page: ${pageId}`);
-
-              // If Meta Access Token is set, fetch full lead field responses from Graph API
-              const metaAccessToken = process.env.META_PAGE_ACCESS_TOKEN;
-              let leadFields = {};
-
-              if (metaAccessToken && leadgenId) {
-                const graphRes = await fetch(
-                  `https://graph.facebook.com/v19.0/${leadgenId}?access_token=${metaAccessToken}`
-                );
-                if (graphRes.ok) {
-                  const leadData = await graphRes.json();
-                  // Extract field_data array: [{ name: "full_name", values: ["Rahul Sharma"] }, ...]
-                  (leadData.field_data || []).forEach((field) => {
-                    leadFields[field.name] = field.values?.[0] || '';
-                  });
-                }
-              }
-
-              // Constructed Lead OS Payload
-              const newLead = {
-                id: `meta-lead-${leadgenId || Date.now()}`,
-                fullName: leadFields.full_name || leadFields.name || 'Meta Ad Applicant',
-                phone: leadFields.phone_number || leadFields.phone || '+91 98765 00000',
-                email: leadFields.email || 'applicant@meta-lead.com',
-                city: leadFields.city || 'Bengaluru',
-                source: 'Meta Lead Ads Direct Webhook',
-                programId: formId?.includes('gtm') ? 'ai-gtm' : formId?.includes('fellowship') ? 'ai-fellowship' : 'ai-pm',
-                programName: 'AI-Native Project Management',
-                professionalStatus: 'Working Professional',
-                currentRole: leadFields.job_title || leadFields.role || 'Project Manager',
-                currentCompany: leadFields.company_name || 'Tech Organization',
-                yearsOfExperience: parseInt(leadFields.years_of_experience || '5', 10),
-                crmStage: 'Lead',
-                fitScore: 90,
-                dateCaptured: new Date().toISOString()
-              };
-
-              console.log('Constructed LeadOS Payload:', newLead);
-            }
-          }
-        }
-
-        return res.status(200).json({ status: 'EVENT_RECEIVED', success: true });
+      if (!appSecret) {
+        console.error('[meta-webhook] META_APP_SECRET is not configured.');
+        return res.status(500).json({ error: 'META_APP_SECRET not configured on server.' });
       }
 
-      return res.status(404).json({ error: 'Not a page event' });
-    } catch (error) {
-      console.error('Error processing Meta lead webhook:', error);
-      return res.status(500).json({ error: 'Internal Server Error' });
+      if (!verifyMetaSignature(rawBody, signature, appSecret)) {
+        console.warn('[meta-webhook] Invalid X-Hub-Signature-256 signature.');
+        return res.status(401).json({ error: 'Unauthorized: Invalid X-Hub-Signature-256.' });
+      }
+
+      const payload = JSON.parse(rawBody.toString('utf8'));
+      if (payload.object !== 'page') {
+        return res.status(200).json({ status: 'IGNORED_NON_PAGE_EVENT' });
+      }
+
+      const accessToken = process.env.META_ACCESS_TOKEN;
+      if (!accessToken) {
+        console.error('[meta-webhook] META_ACCESS_TOKEN is not configured.');
+        return res.status(500).json({ error: 'META_ACCESS_TOKEN not configured on server.' });
+      }
+
+      const processed = [];
+      const skipped = [];
+
+      for (const entry of payload.entry || []) {
+        for (const change of entry.changes || []) {
+          if (change.field !== 'leadgen') continue;
+
+          const leadgenId = change.value?.leadgen_id ? String(change.value.leadgen_id) : null;
+          const formId = change.value?.form_id ? String(change.value.form_id) : null;
+
+          if (!leadgenId || !formId) continue;
+
+          // Only process leads from the two allowed AI-Native PM Lead Forms
+          if (!ALLOWED_FORM_IDS.includes(formId)) {
+            skipped.push({ leadgenId, formId, reason: 'Form ID not in allowlist' });
+            continue;
+          }
+
+          const [schema, rawLead] = await Promise.all([
+            getFormSchema(formId, accessToken),
+            fetchMetaLeadById(leadgenId, accessToken)
+          ]);
+
+          if (!rawLead.form_id) rawLead.form_id = formId;
+          const saved = await upsertMetaLead(rawLead, schema);
+          processed.push(saved);
+        }
+      }
+
+      return res.status(200).json({
+        status: 'EVENT_RECEIVED',
+        processedCount: processed.length,
+        skippedCount: skipped.length,
+        processed,
+        skipped
+      });
+    } catch (err) {
+      console.error('[meta-webhook] Error processing webhook:', err);
+      return res.status(500).json({ error: err.message || 'Internal Server Error' });
     }
   }
 
