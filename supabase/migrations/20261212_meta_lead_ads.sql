@@ -1,3 +1,5 @@
+BEGIN;
+
 -- Migration: Direct Meta Lead Ads (Graph API v23.0) -> LeadOS Engine
 -- Adds deduplication key (meta_lead_id), campaign/form metadata, translated answers JSONB,
 -- qualification flags, and persistent form schema / sync state tables.
@@ -50,15 +52,12 @@ INSERT INTO public.meta_sync_state (id)
 VALUES ('default')
 ON CONFLICT (id) DO NOTHING;
 
--- RLS policies so authenticated/anon dashboard clients can read sync status
+-- Only server-side ingestion may access form metadata and raw sync state.
 ALTER TABLE public.meta_form_schemas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.meta_sync_state ENABLE ROW LEVEL SECURITY;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE tablename = 'meta_sync_state' AND policyname = 'Allow read meta_sync_state'
-  ) THEN
-    CREATE POLICY "Allow read meta_sync_state" ON public.meta_sync_state FOR SELECT USING (true);
-  END IF;
-END $$;
+DROP POLICY IF EXISTS "Allow read meta_sync_state" ON public.meta_sync_state;
+REVOKE ALL ON TABLE public.meta_form_schemas, public.meta_sync_state FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.meta_form_schemas, public.meta_sync_state TO service_role;
+
+COMMIT;
