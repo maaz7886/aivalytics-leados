@@ -27,10 +27,8 @@ export function getSupabaseClient() {
     process.env.VITE_SUPABASE_URL ||
     'https://rremewvutfmfkawuuckl.supabase.co';
 
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    'sb_publishable_DuGbn8VxUaGxKoQf32SEAA_W32ov9Lg';
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
 
   return createClient(url, key);
 }
@@ -442,8 +440,7 @@ export async function upsertMetaLead(rawLead, schema) {
   };
 
   const { error } = await supabase
-    .from('leads')
-    .upsert([row], { onConflict: 'meta_lead_id' });
+    .rpc('ingest_leados_lead', { lead_payload: row });
 
   if (error) {
     throw new Error(`Supabase upsert failed for meta_lead_id=${metaLeadId}: ${error.message}`);
