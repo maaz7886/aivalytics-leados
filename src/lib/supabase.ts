@@ -155,6 +155,30 @@ export function mapLeadToDb(lead: Partial<Lead>): any {
     recommended_opening: lead.recommendedOpening || '',
     discovery_questions: Array.isArray(lead.discoveryQuestions) ? lead.discoveryQuestions : [],
     call_notes_history: Array.isArray(lead.callNotesHistory) ? lead.callNotesHistory : [],
+    first_call_at: lead.firstCallAt || null,
+    time_to_first_call_seconds: typeof lead.timeToFirstCallSeconds === 'number' ? lead.timeToFirstCallSeconds : null,
+    journey_entered_at: lead.journeyEnteredAt || null,
+    journey_contact_attempts: Number(lead.journeyContactAttempts ?? 0),
+    journey_whatsapp_count: Number(lead.journeyWhatsappCount ?? 0),
+    journey_followup_count: Number(lead.journeyFollowupCount ?? 0),
+    next_step: lead.nextStep || null,
+    next_step_at: lead.nextStepAt || null,
+    next_step_type: lead.nextStepType || null,
+    exit_reason: lead.exitReason || null,
+    exit_note: lead.exitNote || null,
+    exited_at: lead.exitedAt || null,
+    bant_need: lead.bantNeed || null,
+    bant_budget: lead.bantBudget || null,
+    bant_authority: lead.bantAuthority || null,
+    bant_timeline: lead.bantTimeline || null,
+    bant_result: lead.bantResult || null,
+    pitched_at: lead.pitchedAt || null,
+    connected_at: lead.connectedAt || null,
+    discount_offered: Boolean(lead.discountOffered),
+    discount_offered_at: lead.discountOfferedAt || null,
+    discount_deadline: lead.discountDeadline || null,
+    nurture_revisit_at: lead.nurtureRevisitAt || null,
+    close_file_reply: lead.closeFileReply || null,
     updated_at: new Date().toISOString()
   };
 }
@@ -248,7 +272,29 @@ export function mapDbToLead(d: any): Lead {
     whyProgramFits: '',
     objections: [],
     recommendedNextAction: d.next_best_action || '',
-    callNotesHistory: Array.isArray(d.call_notes_history) ? d.call_notes_history : []
+    callNotesHistory: Array.isArray(d.call_notes_history) ? d.call_notes_history : [],
+    journeyEnteredAt: d.journey_entered_at || undefined,
+    journeyContactAttempts: typeof d.journey_contact_attempts === 'number' ? d.journey_contact_attempts : undefined,
+    journeyWhatsappCount: typeof d.journey_whatsapp_count === 'number' ? d.journey_whatsapp_count : undefined,
+    journeyFollowupCount: typeof d.journey_followup_count === 'number' ? d.journey_followup_count : undefined,
+    nextStep: d.next_step || undefined,
+    nextStepAt: d.next_step_at || undefined,
+    nextStepType: d.next_step_type || undefined,
+    exitReason: d.exit_reason || undefined,
+    exitNote: d.exit_note || undefined,
+    exitedAt: d.exited_at || undefined,
+    bantNeed: d.bant_need || undefined,
+    bantBudget: d.bant_budget || undefined,
+    bantAuthority: d.bant_authority || undefined,
+    bantTimeline: d.bant_timeline || undefined,
+    bantResult: d.bant_result || undefined,
+    pitchedAt: d.pitched_at || undefined,
+    connectedAt: d.connected_at || undefined,
+    discountOffered: Boolean(d.discount_offered),
+    discountOfferedAt: d.discount_offered_at || undefined,
+    discountDeadline: d.discount_deadline || undefined,
+    nurtureRevisitAt: d.nurture_revisit_at || undefined,
+    closeFileReply: d.close_file_reply || undefined
   };
 }
 
@@ -275,6 +321,23 @@ export async function fetchLeadsFromSupabase(): Promise<Lead[] | null> {
   }
 }
 
+const JOURNEY_MIGRATION_COLUMNS = [
+  'first_call_at', 'time_to_first_call_seconds', 'journey_entered_at',
+  'journey_contact_attempts', 'journey_whatsapp_count', 'journey_followup_count',
+  'next_step', 'next_step_at', 'next_step_type', 'exit_reason', 'exit_note',
+  'exited_at', 'bant_need', 'bant_budget', 'bant_authority', 'bant_timeline',
+  'bant_result', 'pitched_at', 'connected_at', 'discount_offered',
+  'discount_offered_at', 'discount_deadline', 'nurture_revisit_at', 'close_file_reply'
+];
+
+function stripJourneyColumns(row: Record<string, any>) {
+  const copy = { ...row };
+  for (const col of JOURNEY_MIGRATION_COLUMNS) {
+    delete copy[col];
+  }
+  return copy;
+}
+
 // 2. Insert or Upsert Single Lead into Supabase PostgreSQL
 export async function insertLeadToSupabase(lead: Lead): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
@@ -282,6 +345,10 @@ export async function insertLeadToSupabase(lead: Lead): Promise<boolean> {
     const dbPayload = mapLeadToDb(lead);
     const { error } = await supabase.from('leads').upsert([dbPayload]);
     if (error) {
+      if (error.code === 'PGRST204') {
+        const { error: retryErr } = await supabase.from('leads').upsert([stripJourneyColumns(dbPayload)]);
+        if (!retryErr) return true;
+      }
       console.warn('Supabase Lead Insert Error:', error);
       return false;
     }
@@ -588,6 +655,31 @@ export async function insertCallRecordToDb(call: {
     };
     const { error } = await supabase.from('calls').insert(payload);
     if (error) console.warn('Supabase Calls Insert Error:', error);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+// 11b. Record Stage Transition in lead_stage_history Table
+export async function insertStageHistoryToDb(entry: {
+  leadId: string;
+  fromStage: string;
+  toStage: string;
+  changedByName: string;
+  reason?: string;
+}): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase.from('lead_stage_history').insert({
+      id: `stgh-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      lead_id: entry.leadId,
+      from_stage: entry.fromStage,
+      to_stage: entry.toStage,
+      changed_by_name: entry.changedByName,
+      reason: entry.reason || null,
+      created_at: new Date().toISOString()
+    });
     return !error;
   } catch {
     return false;

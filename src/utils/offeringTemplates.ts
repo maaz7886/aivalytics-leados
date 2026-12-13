@@ -214,3 +214,29 @@ Option B: *AI-Native PM Master Program* (3 Months / 4 Certifications)
 
 Which option aligns best with your current goals? Let me know and I'll confirm your seat!`;
 }
+
+/**
+ * Lead Journey WhatsApp Templates (Copy & wa.me, no auto-send)
+ */
+export function getMissedCallWhatsApp(callerName: string): string {
+  const repName = callerName || 'AIValytics Admissions';
+  return `Hi, this is ${repName} from AIValytics. I just tried calling you about the AI-Native PM programme you showed interest in. When is a good time for a quick 5-minute call today?`;
+}
+
+export function getLastTryBeforeNurtureWhatsApp(): string {
+  return `Hi, I've tried reaching you a few times about the AI-Native PM programme. I don't want to keep disturbing you, so this is my last message for now. If you're still interested, just reply "Yes" and I'll call you at a time that suits you.`;
+}
+
+export function getCloseTheFileWhatsApp(): string {
+  return `Hi, I haven't heard back from you, so I'm guessing the timing isn't right, and that's completely fine.
+
+Before I close your file, can you tell me which one fits best?
+1. I want to join, please call me
+2. I'm interested, but not for this batch
+3. Not interested, thanks
+
+Just reply 1, 2 or 3. Either way, thank you for your time.
+
+AIValytics
+7774978867`;
+}

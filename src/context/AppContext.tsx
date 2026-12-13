@@ -49,6 +49,7 @@ import {
   insertTimelineEventToDb,
   fetchTimelineForLead,
   insertCallRecordToDb,
+  insertStageHistoryToDb,
   fetchSyncLogsFromDb
 } from '../lib/supabase';
 
@@ -60,6 +61,7 @@ export function mapCrmStageToLifecycle(crmStage: Stage): {
   switch (crmStage) {
     case 'New Lead':
       return { leadStage: 'New', paymentState: 'No payment request' };
+    case 'Contacting':
     case 'Call Pending':
     case 'Did Not Pick The Call':
     case 'Did Not Receive Call':
@@ -78,9 +80,12 @@ export function mapCrmStageToLifecycle(crmStage: Stage): {
       return { leadStage: 'Contacting', activityOutcome: 'Follow-up scheduled', paymentState: 'No payment request' };
     case 'Qualified':
       return { leadStage: 'Qualified', activityOutcome: 'Connected', paymentState: 'No payment request' };
+    case 'Pitched':
     case 'Payment Discussion':
     case 'Payment Pending':
       return { leadStage: 'Payment Pending', paymentState: 'Payment link sent' };
+    case 'Nurture':
+      return { leadStage: 'Nurture', activityOutcome: 'Follow-up scheduled', paymentState: 'No payment request' };
     case 'Mentor Session Scheduled':
       return { leadStage: 'Session Scheduled', activityOutcome: 'Follow-up scheduled', paymentState: 'No payment request' };
     case 'Demo Session Scheduled':
@@ -929,6 +934,22 @@ export const initialSalespeople: Salesperson[] = [
     bio: 'Dedicated to AI Native Builder free webinar participant outreach and closing.',
     programFocus: 'AI-Builder',
     allowedPrograms: ['ai-builder']
+  },
+  {
+    id: 'rep-maaz-sales',
+    name: 'Maaz Sales',
+    email: 'maazaivalytics@gmail.com',
+    phone: '+91 98765 43214',
+    role: 'Salesperson',
+    title: 'Admissions Specialist — AI Native PM & Builder',
+    status: 'Active',
+    dailyCallTarget: 30,
+    dailyLeadCapacity: 35,
+    avatarColor: 'bg-indigo-600',
+    joinedDate: '2026-12-13',
+    bio: 'Sales outreach and admissions conversion specialist.',
+    programFocus: 'All',
+    allowedPrograms: ['ai-pm', 'ai-builder']
   }
 ];
 
@@ -1217,6 +1238,13 @@ interface AppContextType {
   ) => void;
   logTimelineEvent: (leadId: string, eventType: string, title: string, description: string, details?: any) => Promise<void>;
   fetchLeadTimeline: (leadId: string) => Promise<TimelineEvent[]>;
+  logJourneyWhatsapp: (leadId: string, templateType: string) => void;
+  recordJourneyEvent: (
+    leadId: string,
+    eventType: 'journey_status_changed' | 'whatsapp_logged' | 'bant_captured' | 'discount_offered' | 'journey_exited',
+    details: Record<string, any>,
+    updates?: Partial<Lead>
+  ) => void;
   syncLogs: SyncLog[];
   triggerManualSync: () => Promise<{ success: boolean; message: string; rowsProcessed?: number }>;
   addLead: (lead: Lead) => void;
@@ -1387,13 +1415,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               p.id === 'rep-alex-rivera'
           );
           if (!hasOld) {
-            return parsed.map((p: any) => {
+            const hydrated = parsed.map((p: any) => {
               if (p.allowedPrograms && Array.isArray(p.allowedPrograms) && p.allowedPrograms.length > 0) {
                 return p;
               }
               const defaultAllowed = p.name === 'Yameen' ? ['ai-pm'] : ['ai-builder'];
               return { ...p, allowedPrograms: defaultAllowed };
             });
+            // Ensure newly added default reps (e.g., Maaz Sales) are merged into existing cached rosters
+            const existingIds = new Set(hydrated.map((p: any) => p.id));
+            const missingDefaults = initialSalespeople.filter((d) => !existingIds.has(d.id));
+            if (missingDefaults.length > 0) {
+              const merged = [...hydrated, ...missingDefaults];
+              localStorage.setItem('AIVALYTICS_SALESPEOPLE', JSON.stringify(merged));
+              return merged;
+            }
+            return hydrated;
           }
         }
       } catch (e) {
@@ -1945,10 +1982,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateLeadStage = (id: string, stage: Stage) => {
+    const existing = masterLeads.find((l) => l.id === id);
+    const prevStage = existing?.crmStage || 'New Lead';
+    const actor = currentUser?.name || 'System';
+
     setMasterLeads((prev) =>
       prev.map((l) => (l.id === id ? { ...l, crmStage: stage } : l))
     );
     updateLeadStageInSupabase(id, stage);
+
+    if (prevStage !== stage) {
+      insertTimelineEventToDb({
+        leadId: id,
+        eventType: 'journey_status_changed',
+        performedByName: actor,
+        details: { fromStage: prevStage, toStage: stage }
+      });
+      insertStageHistoryToDb({
+        leadId: id,
+        fromStage: prevStage,
+        toStage: stage,
+        changedByName: actor
+      });
+    }
   };
 
   const deleteLead = (id: string) => {
@@ -2121,6 +2177,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return await fetchTimelineForLead(leadId);
   };
 
+  const recordJourneyEvent = (
+    leadId: string,
+    eventType: 'journey_status_changed' | 'whatsapp_logged' | 'bant_captured' | 'discount_offered' | 'journey_exited',
+    details: Record<string, any>,
+    updates?: Partial<Lead>
+  ) => {
+    const actor = currentUser?.name || 'System';
+    const existing = masterLeads.find((l) => l.id === leadId);
+
+    if (updates) {
+      updateLead(leadId, updates);
+      if (updates.crmStage && existing && existing.crmStage !== updates.crmStage) {
+        insertStageHistoryToDb({
+          leadId,
+          fromStage: existing.crmStage,
+          toStage: updates.crmStage,
+          changedByName: actor,
+          reason: updates.exitReason || details?.reason
+        });
+      }
+    }
+
+    insertTimelineEventToDb({
+      leadId,
+      eventType,
+      performedByName: actor,
+      details
+    });
+  };
+
+  const logJourneyWhatsapp = (leadId: string, templateType: string) => {
+    const existing = masterLeads.find((l) => l.id === leadId);
+    const nextWaCount = (existing?.journeyWhatsappCount ?? 0) + 1;
+    recordJourneyEvent(
+      leadId,
+      'whatsapp_logged',
+      { templateType, count: nextWaCount },
+      { journeyWhatsappCount: nextWaCount }
+    );
+  };
+
   const triggerManualSync = async () => {
     try {
       const fresh = await fetchLeadsFromSupabase();
@@ -2160,9 +2257,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (!firstCallAt && targetLead) {
       firstCallAt = now;
-      if (targetLead.assignedAt) {
-        const diffSec = Math.max(0, Math.round((new Date(now).getTime() - new Date(targetLead.assignedAt).getTime()) / 1000));
-        timeToFirstCallSeconds = diffSec;
+      const baseTime = targetLead.dateCaptured || targetLead.createdTime || targetLead.journeyEnteredAt || targetLead.assignedAt;
+      if (baseTime) {
+        const parsedBase = new Date(baseTime);
+        if (!isNaN(parsedBase.getTime())) {
+          timeToFirstCallSeconds = Math.max(0, Math.round((new Date(now).getTime() - parsedBase.getTime()) / 1000));
+        }
       }
     }
 
@@ -2184,29 +2284,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setCallActivities((prev) => [newActivity, ...prev]);
 
-    // Insert into public.calls table
+    // Insert into public.calls table using camelCase contract
     insertCallRecordToDb({
       id: newActivity.id,
-      lead_id: leadId,
-      caller_name: callerName,
+      leadId,
+      salespersonName: callerName,
+      salespersonId: currentUser?.id,
       outcome,
       notes: notes || 'Call logged',
-      duration_seconds: telephony?.durationSeconds || 0,
-      recording_url: telephony?.recordingUrl || null,
+      durationSeconds: telephony?.durationSeconds || 0,
+      recordingUrl: telephony?.recordingUrl,
       provider: telephony?.provider || 'manual',
-      provider_call_id: telephony?.providerCallId || null,
-      next_action: nextActionData?.action || null,
-      next_action_due: nextActionData?.dueDateTime || null
+      providerCallId: telephony?.providerCallId,
+      nextAction: nextActionData?.action,
+      nextActionDue: nextActionData?.dueDateTime
     });
 
     // Timeline event
     insertTimelineEventToDb({
-      lead_id: leadId,
-      event_type: 'call_logged',
-      title: `Call: ${outcome}`,
-      description: `${callerName} called ${targetLead?.fullName || 'lead'}: ${notes || outcome}`,
-      performed_by_name: callerName,
-      metadata: { outcome, duration: telephony?.durationSeconds, nextAction: nextActionData }
+      leadId,
+      eventType: 'call_logged',
+      performedByName: callerName,
+      details: {
+        title: `Call: ${outcome}`,
+        description: `${callerName} called ${targetLead?.fullName || 'lead'}: ${notes || outcome}`,
+        outcome,
+        duration: telephony?.durationSeconds,
+        nextAction: nextActionData
+      }
     });
 
     // Also persist call note, outcome, and timestamps to Supabase on the lead
@@ -2246,15 +2351,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'Not Interested', 'Unqualified'
           ].includes(outcome);
 
+          const isMissedCall = ['No answer', 'Busy', 'Did Not Pick The Call', 'Did Not Receive Call', 'Contacting'].includes(outcome);
+          const nextContactAttempts = isMissedCall
+            ? (l.journeyContactAttempts ?? l.numberOfCalls ?? 0) + 1
+            : (l.journeyContactAttempts ?? l.numberOfCalls ?? 0);
+
           const updated: Lead = {
             ...l,
             numberOfCalls: (l.numberOfCalls || 0) + 1,
+            journeyContactAttempts: nextContactAttempts,
             lastContacted: now,
             firstCallAt: firstCallAt || l.firstCallAt,
             timeToFirstCallSeconds: timeToFirstCallSeconds ?? l.timeToFirstCallSeconds,
             callNotesHistory: updatedHistory,
             nextTask: nextTaskObj || l.nextTask,
             nextFollowUp: nextActionData?.dueDateTime || l.nextFollowUp,
+            ...(nextActionData?.dueDateTime
+              ? {
+                  nextStep: nextActionData.notes || nextActionData.action || l.nextStep,
+                  nextStepAt: nextActionData.dueDateTime
+                }
+              : {}),
             ...(shouldUpdateStage ? { crmStage: outcome as Stage } : {})
           };
           insertLeadToSupabase(updated);
@@ -3046,6 +3163,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logCall,
         logTimelineEvent,
         fetchLeadTimeline,
+        logJourneyWhatsapp,
+        recordJourneyEvent,
         syncLogs,
         triggerManualSync,
         addLead,

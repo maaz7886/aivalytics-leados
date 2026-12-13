@@ -19,6 +19,7 @@ import AiGtmProgram from "./pages/programs/AiGtmProgram";
 import AiFellowshipProgram from "./pages/programs/AiFellowshipProgram";
 import ImportCenter from "./pages/ImportCenter";
 import ImportHistory from "./pages/ImportHistory";
+import Nurture from "./pages/Nurture";
 import Settings from "./pages/Settings";
 import SignIn from "./pages/auth/SignIn";
 import SignUp from "./pages/auth/SignUp";
@@ -82,7 +83,7 @@ function App() {
             {/* Legacy redirects */}
             <Route path="/tasks" element={<Navigate to="/today" replace />} />
             <Route path="/my-day" element={<Navigate to="/today" replace />} />
-            <Route path="/nurture" element={<Navigate to="/pipeline" replace />} />
+            <Route path="/nurture" element={<Nurture />} />
           </Route>
         </Route>
       </Routes>

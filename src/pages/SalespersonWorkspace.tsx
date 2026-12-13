@@ -14,6 +14,13 @@ import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/EmptyState';
 import { formatPhoneNumber, formatRelativeTime } from '../utils/tableFormatters';
 import {
+  isJourneyExited,
+  getJourneyStatus,
+  getDaysInFunnel,
+  getSpeedToLead,
+  getRealNextStep
+} from '../utils/leadJourney';
+import {
   Phone,
   PhoneCall,
   Calendar,
@@ -215,15 +222,9 @@ export default function SalespersonWorkspace() {
     );
   });
 
-  // Remaining active pipeline leads (Nurture)
+  // Remaining active pipeline leads (excluding Won, Disqualified, Nurture)
   const otherActiveQueue = repLeads.filter((l) => {
-    if (
-      l.crmStage === 'Not Interested' ||
-      l.crmStage === 'Unqualified' ||
-      l.crmStage === 'Converted' ||
-      l.leadStage === 'Closed Lost'
-    )
-      return false;
+    if (isJourneyExited(l)) return false;
     if (overdueQueue.some((o) => o.id === l.id)) return false;
     if (hotLeadsQueue.some((o) => o.id === l.id)) return false;
     if (newLeadsQueue.some((o) => o.id === l.id)) return false;
@@ -232,14 +233,28 @@ export default function SalespersonWorkspace() {
     return true;
   });
 
-  const fullPriorityQueue = [
-    ...overdueQueue,
-    ...hotLeadsQueue,
-    ...newLeadsQueue,
-    ...todayCallbacksQueue,
-    ...paymentPendingQueue,
-    ...otherActiveQueue
-  ];
+  // Sort calling queue: New leads past 5-min speed-to-lead first -> overdue next steps -> due today -> active
+  const fullPriorityQueue = repLeads
+    .filter((l) => !isJourneyExited(l))
+    .sort((a, b) => {
+      const aStatus = getJourneyStatus(a).status;
+      const bStatus = getJourneyStatus(b).status;
+      const aSpeed = getSpeedToLead(a);
+      const bSpeed = getSpeedToLead(b);
+      const aNewPast5m = aStatus === 'New' && !aSpeed.completed && aSpeed.minutes > 5;
+      const bNewPast5m = bStatus === 'New' && !bSpeed.completed && bSpeed.minutes > 5;
+      if (aNewPast5m !== bNewPast5m) return aNewPast5m ? -1 : 1;
+
+      const aOverdue = overdueQueue.some((o) => o.id === a.id);
+      const bOverdue = overdueQueue.some((o) => o.id === b.id);
+      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+
+      const aToday = todayCallbacksQueue.some((o) => o.id === a.id);
+      const bToday = todayCallbacksQueue.some((o) => o.id === b.id);
+      if (aToday !== bToday) return aToday ? -1 : 1;
+
+      return 0;
+    });
 
   // Daily target metrics
   const dailyTarget = rep.dailyCallTarget || 30;
@@ -347,11 +362,14 @@ export default function SalespersonWorkspace() {
       lead.fullName.split(' ')[0]
     )},%20this%20is%20${encodeURIComponent(rep.name)}%20from%20AIValytics.`;
 
-    const nextActionText = lead.nextTask?.taskType
-      ? `${lead.nextTask.taskType} (${lead.nextTask.dueDateTime || 'No due time'})`
-      : lead.nextFollowUp
-      ? `Follow-up: ${lead.nextFollowUp}`
-      : 'No next action scheduled';
+    const realNext = getRealNextStep(lead);
+    const nextActionText = !realNext.isMissing
+      ? `${realNext.step} (${realNext.at})`
+      : 'No next step set';
+    const daysInFunnel = getDaysInFunnel(lead);
+    const journeyStatus = getJourneyStatus(lead);
+    const speed = getSpeedToLead(lead);
+    const isDueNow = journeyStatus.status === 'New' && !speed.completed;
 
     const isOverdue = urgencyType === 'overdue';
 
@@ -360,7 +378,7 @@ export default function SalespersonWorkspace() {
         key={lead.id}
         className="p-3.5 bg-white border border-[#E6E6E3] rounded-lg hover:border-[#3B4BDB]/40 transition-all space-y-3"
       >
-        {/* Row 1: Candidate Name + Stage + Temperature */}
+        {/* Row 1: Candidate Name + Stage + Temperature + Day X/10 */}
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -371,8 +389,24 @@ export default function SalespersonWorkspace() {
               >
                 {lead.fullName}
               </button>
-              <StageChip stage={lead.crmStage as Stage} />
+              <StageChip stage={journeyStatus.label} />
               <TempTag temperature={lead.leadTemperature} />
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tabular-nums ${
+                  daysInFunnel > 10
+                    ? 'bg-[#FEE4E2] text-[#B42318]'
+                    : daysInFunnel >= 7
+                    ? 'bg-[#FFF0D6] text-[#8A4B00]'
+                    : 'bg-[#F7F7F5] text-[#6B6B66] border border-[#E6E6E3]'
+                }`}
+              >
+                Day {daysInFunnel}/10
+              </span>
+              {isDueNow && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#EEF0FD] text-[#3B4BDB]">
+                  Due now
+                </span>
+              )}
             </div>
             <p className="text-[12px] text-[#6B6B66] truncate mt-0.5">
               {lead.programName || 'AI Cohort'} · {lead.currentRole || 'Candidate'} · {lead.currentCompany || lead.city || 'India'}

@@ -120,7 +120,7 @@ export function calculate48HourWorkingSla(dateCapturedStr?: string): SlaCalculat
 
   let statusLabel = `${remainingWorkingHours}h remaining in 48h SLA`;
   if (isExpired) {
-    statusLabel = '48h Cycle Expired (Auto-Nurture)';
+    statusLabel = '48h Working Window Elapsed';
   } else if (!isWithinWorkingHoursNow) {
     statusLabel = 'Outside Working Hours (7 AM - 8 PM)';
   }

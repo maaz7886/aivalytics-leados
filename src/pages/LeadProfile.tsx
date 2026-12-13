@@ -1,6 +1,7 @@
 // @ts-nocheck\n// src/pages/LeadProfile.tsx
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { LeadJourneySection } from '../components/LeadJourneySection';
 import type { Lead } from '../types';
 
 export default function LeadProfile() {
@@ -87,6 +88,9 @@ export default function LeadProfile() {
           <span>⚡</span> {actionMessage}
         </div>
       )}
+
+      {/* LEAD JOURNEY 10-DAY FUNNEL TRACKER */}
+      <LeadJourneySection lead={lead} />
 
       {/* LEAD HEADER & LEAD SELECTOR BAR */}
       <div className="bg-white dark:bg-gray-800 p-6 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">

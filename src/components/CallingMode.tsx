@@ -24,6 +24,7 @@ import {
   getAiPmFallbackToBuilderWhatsApp
 } from '../utils/offeringTemplates';
 import { LostReasonModal } from './LostReasonModal';
+import { LeadJourneySection } from './LeadJourneySection';
 import { evaluateScoringRules } from '../services/leadIngestionService';
 
 interface CallingModeProps {
@@ -148,6 +149,11 @@ export const CallingMode: React.FC<CallingModeProps> = ({
   const handleSaveAndAdvance = (e: React.FormEvent) => {
     e.preventDefault();
     if (!callNotes.trim()) return;
+    const isExitOutcome = outcome === 'Not interested' || outcome === 'Unqualified' || outcome === 'Converted';
+    if (!isExitOutcome && (!mandatoryAction.trim() || !mandatoryDueDate.trim())) {
+      alert('Next step and due date/time are required for every active lead.');
+      return;
+    }
 
     // Update custom fields and scoring
     const updatedCustom = { ...(currentLead.customFields || {}), ...qualAnswers };
@@ -404,9 +410,10 @@ export const CallingMode: React.FC<CallingModeProps> = ({
             )}
           </div>
 
-          {/* RIGHT COLUMN: Sales Funnel Playbook + Post-Call Logger */}
+            {/* RIGHT COLUMN: Lead Journey + Sales Funnel Playbook + Post-Call Logger */}
           <div className="overflow-y-auto p-5 space-y-4 bg-[#F7F7F5]/40 flex flex-col justify-between">
             <div className="space-y-4">
+              <LeadJourneySection lead={currentLead} />
               {/* PLAYBOOK CARD */}
               <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
                 <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-1.5">

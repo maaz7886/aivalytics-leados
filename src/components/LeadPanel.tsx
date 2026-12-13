@@ -7,6 +7,7 @@ import { StageChip } from './ui/StageChip';
 import { TempTag } from './ui/TempTag';
 import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
+import { LeadJourneySection } from './LeadJourneySection';
 import {
   X,
   ArrowLeft,
@@ -516,6 +517,9 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
             </div>
           </form>
         )}
+
+        {/* 3. LEAD JOURNEY (10-Day Funnel Progress, Limits & Guided Actions) */}
+        <LeadJourneySection lead={lead} />
 
         {/* 3. NEXT ACTION BOX */}
         {nextActionInfo.isMissing ? (

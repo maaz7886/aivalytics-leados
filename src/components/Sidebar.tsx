@@ -210,9 +210,13 @@ export default function Sidebar({
                   { id: 'unassigned', label: 'Unassigned', icon: Inbox, count: viewCounts.unassigned },
                   { id: 'today', label: 'My follow-ups today', icon: Clock, count: viewCounts.todayFollowups },
                   { id: 'overdue', label: 'Overdue', icon: AlertCircle, count: viewCounts.overdue, isAlert: viewCounts.overdue > 0 },
+                  { id: 'stuck_10d', label: 'Stuck > 10 days', icon: AlertCircle, count: viewCounts.stuck10d, isAlert: viewCounts.stuck10d > 0 },
+                  { id: 'missing_next_step', label: 'Missing next step', icon: AlertCircle, count: viewCounts.missingNextStep, isAlert: viewCounts.missingNextStep > 0 },
                   { id: 'hot', label: 'Hot leads', icon: Flame, count: viewCounts.hot },
                   { id: 'payment_pending', label: 'Payment pending', icon: CreditCard, count: viewCounts.paymentPending },
                   { id: 'enrolled', label: 'Enrolled', icon: CheckCircle2, count: viewCounts.enrolled },
+                  { id: 'nurture', label: 'Nurture', icon: Clock, count: viewCounts.nurture },
+                  { id: 'disqualified', label: 'Disqualified', icon: XCircle, count: viewCounts.disqualified },
                   { id: 'lost', label: 'Lost', icon: XCircle, count: viewCounts.lost }
                 ].map((view) => {
                   const isViewActive = isActive('/leads', view.id);
@@ -243,6 +247,26 @@ export default function Sidebar({
                 })}
               </div>
             )}
+
+            <Link
+              to="/nurture"
+              title="Nurture Pool"
+              className={`flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[13px] font-medium transition-colors ${
+                isActive('/nurture')
+                  ? 'bg-[#EEF0FD] text-[#3B4BDB] font-semibold'
+                  : 'text-[#1F1F1D] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Clock className={`w-4 h-4 shrink-0 ${isActive('/nurture') ? 'text-[#3B4BDB]' : 'text-[#6B6B66]'}`} />
+                {!collapsed && <span className="truncate">Nurture Pool</span>}
+              </div>
+              {!collapsed && (
+                <span className="text-[11px] tabular-nums text-[#6B6B66] font-medium">
+                  {viewCounts.nurture}
+                </span>
+              )}
+            </Link>
           </div>
         )}
 

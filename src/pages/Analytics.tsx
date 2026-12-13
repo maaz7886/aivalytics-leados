@@ -1,6 +1,40 @@
-import { Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import {
+  Tooltip,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis
+} from 'recharts';
 import { useApp } from '../context/AppContext';
+import {
+  getJourneyStatus,
+  getDaysInFunnel,
+  getSpeedToLead,
+  isStuck
+} from '../utils/leadJourney';
 import { TrendingUp, IndianRupee, Target, Award, BarChart3, PieChart as PieChartIcon } from 'lucide-react';
+
+const Card = ({
+  title,
+  icon: Icon,
+  children
+}: {
+  title: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  children: React.ReactNode;
+}) => (
+  <div className="bg-white p-5 rounded-[8px] border border-[#E6E6E3]">
+    <div className="flex items-center gap-2 mb-5 pb-3 border-b border-[#E6E6E3]">
+      {Icon && <Icon className="w-4 h-4 text-[#3B4BDB]" />}
+      <h2 className="text-[14px] font-semibold text-[#1F1F1D] tracking-tight">{title}</h2>
+    </div>
+    {children}
+  </div>
+);
 
 export default function Analytics() {
   const { leads, allLeads, currentUser } = useApp();
@@ -129,21 +163,95 @@ export default function Analytics() {
 
   const COLORS = ['#B42318', '#D97706', '#6B6B66', '#3B4BDB', '#7C3AED'];
 
-  const Card = ({ title, icon: Icon, children }: { title: string; icon?: React.ComponentType<{ className?: string }>; children: React.ReactNode }) => (
-    <div className="bg-white p-5 rounded-[8px] border border-[#E6E6E3]">
-      <div className="flex items-center gap-2 mb-5 pb-3 border-b border-[#E6E6E3]">
-        {Icon && <Icon className="w-4 h-4 text-[#3B4BDB]" />}
-        <h2 className="text-[14px] font-semibold text-[#1F1F1D] tracking-tight">{title}</h2>
-      </div>
-      {children}
-    </div>
-  );
-
   const metricCards = [
     { label: 'Pipeline Revenue', value: `₹${Math.round(pipelineRevenue).toLocaleString('en-IN')}`, icon: TrendingUp, badge: 'Active Pipeline' },
     { label: 'Collected Revenue', value: `₹${Math.round(collectedRevenue).toLocaleString('en-IN')}`, icon: IndianRupee, badge: 'Realized' },
     { label: 'Avg Deal Value', value: avgDealValue, icon: Target, badge: 'Per Cohort' },
     { label: 'Conversion / Win Rate', value: winRate, icon: Award, badge: `${converted} converted` }
+  ];
+
+  // Lead Journey Weekly Metrics & Funnel Breakdown
+  const journeyCounts = {
+    New: 0,
+    Contacting: 0,
+    Qualified: 0,
+    Pitched: 0,
+    'Follow-up': 0,
+    Won: 0,
+    Disqualified: 0,
+    Nurture: 0
+  };
+  const speedMinutesList: number[] = [];
+  let connectedJourneyCount = 0;
+  let fitCount = 0;
+  let pitchedCount = 0;
+  let totalDaysSum = 0;
+  let stuck10Count = 0;
+  const disqReasonMap = new Map<string, number>();
+  const nurtureReasonMap = new Map<string, number>();
+
+  pool.forEach((l) => {
+    const js = getJourneyStatus(l).status;
+    journeyCounts[js] = (journeyCounts[js] || 0) + 1;
+
+    const speed = getSpeedToLead(l);
+    if (speed.completed) speedMinutesList.push(speed.minutes);
+
+    const hasConnected =
+      Boolean(l.connectedAt) ||
+      ['Qualified', 'Pitched', 'Follow-up', 'Won'].includes(js);
+    if (hasConnected) connectedJourneyCount++;
+    if (l.bantResult === 'Fit' || ['Qualified', 'Pitched', 'Follow-up', 'Won'].includes(js)) {
+      fitCount++;
+    }
+    if (Boolean(l.pitchedAt) || ['Pitched', 'Follow-up', 'Won'].includes(js)) {
+      pitchedCount++;
+    }
+
+    totalDaysSum += getDaysInFunnel(l);
+    if (isStuck(l).over10Days) stuck10Count++;
+
+    if (js === 'Disqualified') {
+      const r = l.exitReason || l.objection || 'Unspecified';
+      disqReasonMap.set(r, (disqReasonMap.get(r) || 0) + 1);
+    } else if (js === 'Nurture') {
+      const r = l.exitReason || l.objection || 'Unspecified';
+      nurtureReasonMap.set(r, (nurtureReasonMap.get(r) || 0) + 1);
+    }
+  });
+
+  const sortedSpeeds = [...speedMinutesList].sort((a, b) => a - b);
+  const medianSpeedMins =
+    sortedSpeeds.length > 0 ? sortedSpeeds[Math.floor(sortedSpeeds.length / 2)] : 0;
+  const avgSpeedMins =
+    sortedSpeeds.length > 0
+      ? Math.round(sortedSpeeds.reduce((a, b) => a + b, 0) / sortedSpeeds.length)
+      : 0;
+  const journeyContactRate =
+    totalLeads > 0 ? Math.round((connectedJourneyCount / totalLeads) * 100) : 0;
+  const journeyQualifiedRate =
+    connectedJourneyCount > 0 ? Math.round((fitCount / connectedJourneyCount) * 100) : 0;
+  const journeyCloseRate =
+    pitchedCount > 0 ? Math.round((journeyCounts.Won / pitchedCount) * 100) : 0;
+  const avgDaysInFunnel =
+    totalLeads > 0 ? (totalDaysSum / totalLeads).toFixed(1) : '0.0';
+
+  const topDisqReasons = Array.from(disqReasonMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+  const topNurtureReasons = Array.from(nurtureReasonMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+
+  const journeyBarData = [
+    { name: 'New', count: journeyCounts.New },
+    { name: 'Contacting', count: journeyCounts.Contacting },
+    { name: 'Qualified', count: journeyCounts.Qualified },
+    { name: 'Pitched', count: journeyCounts.Pitched },
+    { name: 'Follow-up', count: journeyCounts['Follow-up'] },
+    { name: 'Won', count: journeyCounts.Won },
+    { name: 'Disqualified', count: journeyCounts.Disqualified },
+    { name: 'Nurture', count: journeyCounts.Nurture }
   ];
 
   return (
@@ -284,6 +392,95 @@ export default function Analytics() {
               )}
             </tbody>
           </table>
+        </div>
+      </Card>
+
+      {/* Lead Journey Weekly Metrics & 10-Day Funnel Report */}
+      <Card title="Lead Journey — 10-Day Funnel & Weekly Metrics" icon={BarChart3}>
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            {[
+              { label: 'Median Speed-to-Lead', val: `${medianSpeedMins}m` },
+              { label: 'Avg Speed-to-Lead', val: `${avgSpeedMins}m` },
+              { label: 'Contact Rate', val: `${journeyContactRate}%` },
+              { label: 'Qualified Rate', val: `${journeyQualifiedRate}%` },
+              { label: 'Close Rate (Won/Pitched)', val: `${journeyCloseRate}%` },
+              { label: 'Avg Days in Funnel', val: `${avgDaysInFunnel}d` },
+              { label: 'Stuck > 10 Days', val: `${stuck10Count}`, alert: stuck10Count > 0 }
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className={`p-3 rounded-[6px] border ${
+                  stat.alert ? 'bg-[#FEF3F2] border-[#FECDCA]' : 'bg-[#FAFAF9] border-[#E6E6E3]'
+                }`}
+              >
+                <div className="text-[11px] text-[#6B6B66]">{stat.label}</div>
+                <div
+                  className={`text-[18px] font-semibold tabular-nums font-mono mt-1 ${
+                    stat.alert ? 'text-[#B42318]' : 'text-[#1F1F1D]'
+                  }`}
+                >
+                  {stat.val}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={journeyBarData}>
+                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#6B6B66' }} />
+                <YAxis tick={{ fontSize: 11, fill: '#6B6B66' }} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#FFFFFF',
+                    borderColor: '#E6E6E3',
+                    borderRadius: '6px',
+                    fontSize: '12px'
+                  }}
+                />
+                <Bar dataKey="count" fill="#3B4BDB" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#E6E6E3]">
+            <div>
+              <div className="text-xs font-semibold text-[#1F1F1D] mb-2">
+                Top 3 Disqualified Reasons ({journeyCounts.Disqualified} total)
+              </div>
+              {topDisqReasons.length === 0 ? (
+                <div className="text-xs text-[#6B6B66]">No disqualified leads yet.</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {topDisqReasons.map(([reason, count]) => (
+                    <div key={reason} className="flex justify-between text-xs p-2 bg-[#FAFAF9] border border-[#E6E6E3] rounded">
+                      <span className="text-[#1F1F1D]">{reason}</span>
+                      <span className="font-mono font-semibold text-[#B42318]">{count}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="text-xs font-semibold text-[#1F1F1D] mb-2">
+                Top 3 Nurture Reasons ({journeyCounts.Nurture} total)
+              </div>
+              {topNurtureReasons.length === 0 ? (
+                <div className="text-xs text-[#6B6B66]">No nurture leads yet.</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {topNurtureReasons.map(([reason, count]) => (
+                    <div key={reason} className="flex justify-between text-xs p-2 bg-[#FAFAF9] border border-[#E6E6E3] rounded">
+                      <span className="text-[#1F1F1D]">{reason}</span>
+                      <span className="font-mono font-semibold text-[#3B4BDB]">{count}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </Card>
     </div>

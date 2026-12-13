@@ -21,6 +21,7 @@ export const colors = {
 export const stageChips = {
   'New': { bg: '#EEEEEC', text: '#3D3D3A' },
   'New Lead': { bg: '#EEEEEC', text: '#3D3D3A' },
+  'Contacting': { bg: '#E3EBFF', text: '#1E3FA8' },
   'Contacted': { bg: '#E3EBFF', text: '#1E3FA8' },
   'Follow-Up 1': { bg: '#E3EBFF', text: '#1E3FA8' },
   'Follow-Up 2': { bg: '#E3EBFF', text: '#1E3FA8' },
@@ -29,15 +30,20 @@ export const stageChips = {
   'Call Later': { bg: '#E3EBFF', text: '#1E3FA8' },
   'Interested': { bg: '#FFF0D6', text: '#8A4B00' },
   'Qualified': { bg: '#FFF0D6', text: '#8A4B00' },
+  'Pitched': { bg: '#EFE6FF', text: '#5B2BA8' },
   'Meeting booked': { bg: '#EFE6FF', text: '#5B2BA8' },
   'Mentor Session Scheduled': { bg: '#EFE6FF', text: '#5B2BA8' },
   'Demo Session Scheduled': { bg: '#EFE6FF', text: '#5B2BA8' },
   'Joined Session': { bg: '#EFE6FF', text: '#5B2BA8' },
   'Payment pending': { bg: '#FFE6D9', text: '#9A3A0B' },
+  'Payment Pending': { bg: '#FFE6D9', text: '#9A3A0B' },
   'Enrolled': { bg: '#DDF4E4', text: '#17673A' },
   'Won': { bg: '#DDF4E4', text: '#17673A' },
+  'Converted': { bg: '#DDF4E4', text: '#17673A' },
+  'Nurture': { bg: '#F3F4F6', text: '#4B5563' },
   'Lost': { bg: '#F5E1E1', text: '#8E2424' },
   'Unqualified': { bg: '#F5E1E1', text: '#8E2424' },
+  'Disqualified': { bg: '#F5E1E1', text: '#8E2424' },
   'Did Not Pick The Call': { bg: '#F5E1E1', text: '#8E2424' }
 } as const;
 

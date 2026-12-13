@@ -134,7 +134,7 @@ export interface UserViewPreferences {
   columnOrder: string[];
   columnWidths: Record<string, number>;
   sortBy: { field: string; direction: 'asc' | 'desc' }[];
-  groupBy: 'stage' | 'owner' | 'program' | 'temperature' | 'source' | 'none';
+  groupBy: 'stage' | 'journey' | 'owner' | 'program' | 'temperature' | 'source' | 'none';
   rowHeight: 'compact' | 'default' | 'tall';
 }
 

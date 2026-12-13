@@ -1,5 +1,6 @@
 // src/utils/savedViews.ts
 import type { Lead } from '../types';
+import { getJourneyStatus, isStuck } from './leadJourney';
 
 export interface SavedViewDefinition {
   id: string;
@@ -49,6 +50,10 @@ export function getSavedViewCounts(leads: Lead[], _currentUserId?: string, _repN
         l.crmStage === 'Unqualified' ||
         l.crmStage === 'Not Interested'
       );
-    }).length
+    }).length,
+    stuck10d: leads.filter((l) => isStuck(l).over10Days).length,
+    missingNextStep: leads.filter((l) => isStuck(l).missingNextStep).length,
+    nurture: leads.filter((l) => getJourneyStatus(l).status === 'Nurture').length,
+    disqualified: leads.filter((l) => getJourneyStatus(l).status === 'Disqualified').length
   };
 }

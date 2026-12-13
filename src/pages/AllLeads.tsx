@@ -28,15 +28,20 @@ import {
   setUserViewPrefs
 } from '../utils/tableFormatters';
 import type { UserViewPreferences } from '../utils/tableFormatters';
+import { getJourneyStatus, isStuck } from '../utils/leadJourney';
 
 const VIEW_NAMES: Record<string, string> = {
   all: 'All leads',
   unassigned: 'Unassigned',
   today: 'My follow-ups today',
   overdue: 'Overdue leads',
+  stuck_10d: 'Stuck > 10 days',
+  missing_next_step: 'Missing next step',
   hot: 'Hot leads',
   payment_pending: 'Payment pending',
   enrolled: 'Enrolled',
+  nurture: 'Nurture',
+  disqualified: 'Disqualified',
   lost: 'Lost leads'
 };
 
@@ -229,6 +234,14 @@ export default function AllLeads() {
         }
       } else if (activeSavedView === 'enrolled') {
         if (l.crmStage !== 'Converted' && l.enrollmentStatus !== 'Enrolled' && l.paymentStatus !== 'Paid') return false;
+      } else if (activeSavedView === 'stuck_10d') {
+        if (!isStuck(l).over10Days) return false;
+      } else if (activeSavedView === 'missing_next_step') {
+        if (!isStuck(l).missingNextStep) return false;
+      } else if (activeSavedView === 'nurture') {
+        if (getJourneyStatus(l).status !== 'Nurture') return false;
+      } else if (activeSavedView === 'disqualified') {
+        if (getJourneyStatus(l).status !== 'Disqualified') return false;
       } else if (activeSavedView === 'lost') {
         if (l.crmStage !== 'Lost' && l.crmStage !== 'Unqualified' && l.crmStage !== 'Not Interested') return false;
       }
@@ -832,7 +845,7 @@ export default function AllLeads() {
               });
             }}
             rowHeight={viewPrefs.rowHeight}
-            groupBy={viewPrefs.groupBy}
+            groupBy={viewPrefs.groupBy === 'journey' ? 'stage' : viewPrefs.groupBy}
             isFiltered={customFilters.length > 0 || debouncedSearch.trim() !== ''}
             onClearFilters={() => {
               setCustomFilters([]);
@@ -845,17 +858,47 @@ export default function AllLeads() {
         )}
 
         {viewMode === 'kanban' && (
-          <KanbanView
-            leads={filteredLeads}
-            onOpenLead={handleOpenLead}
-            onUpdateStage={(id, stage) => updateLeadStage(id, stage)}
-            onRequestLostReason={(lead) => {
-              setLostTargetLead(lead);
-              setIsLostModalOpen(true);
-            }}
-            isAdmin={canManage}
-            onAddLeadInStage={() => setIsAddLeadModalOpen(true)}
-          />
+          <div className="flex flex-col h-full">
+            <div className="px-3 py-1.5 bg-white border-b border-[#E6E6E3] flex items-center justify-end gap-2 text-xs">
+              <span className="text-[#6B6B66]">Kanban grouping:</span>
+              <button
+                type="button"
+                onClick={() => updateAndSavePrefs({ groupBy: 'stage' })}
+                className={`px-2 py-0.5 rounded border cursor-pointer ${
+                  viewPrefs.groupBy !== 'journey'
+                    ? 'bg-[#EEF0FD] text-[#3B4BDB] border-[#C7D0FA] font-semibold'
+                    : 'bg-white text-[#6B6B66] border-[#E6E6E3]'
+                }`}
+              >
+                CRM Stage
+              </button>
+              <button
+                type="button"
+                onClick={() => updateAndSavePrefs({ groupBy: 'journey' as any })}
+                className={`px-2 py-0.5 rounded border cursor-pointer ${
+                  (viewPrefs.groupBy as any) === 'journey'
+                    ? 'bg-[#EEF0FD] text-[#3B4BDB] border-[#C7D0FA] font-semibold'
+                    : 'bg-white text-[#6B6B66] border-[#E6E6E3]'
+                }`}
+              >
+                Lead Journey
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <KanbanView
+                leads={filteredLeads}
+                onOpenLead={handleOpenLead}
+                onUpdateStage={(id, stage) => updateLeadStage(id, stage)}
+                onRequestLostReason={(lead) => {
+                  setLostTargetLead(lead);
+                  setIsLostModalOpen(true);
+                }}
+                isAdmin={canManage}
+                onAddLeadInStage={() => setIsAddLeadModalOpen(true)}
+                groupBy={(viewPrefs.groupBy as any) === 'journey' ? 'journey' : 'stage'}
+              />
+            </div>
+          </div>
         )}
 
         {viewMode === 'calendar' && (

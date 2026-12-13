@@ -11,6 +11,7 @@ import {
   formatRelativeTime,
   formatProgramName
 } from '../../utils/tableFormatters';
+import { getJourneyStatus, getDaysInFunnel, getRealNextStep } from '../../utils/leadJourney';
 import {
   ChevronDown,
   ChevronRight,
@@ -42,7 +43,11 @@ export const ALL_COLUMNS: ColumnDef[] = [
   { id: 'due', label: 'Due', defaultWidth: 150, minWidth: 120, sortable: true },
   { id: 'source', label: 'Source / Ad', defaultWidth: 180, minWidth: 130, sortable: true },
   { id: 'lastTouch', label: 'Last touch', defaultWidth: 110, minWidth: 90, sortable: true },
-  { id: 'created', label: 'Created', defaultWidth: 110, minWidth: 90, sortable: true }
+  { id: 'created', label: 'Created', defaultWidth: 110, minWidth: 90, sortable: true },
+  { id: 'journeyStatus', label: 'Journey status', defaultWidth: 150, minWidth: 120, sortable: false },
+  { id: 'nextStep', label: 'Next step', defaultWidth: 170, minWidth: 130, sortable: false },
+  { id: 'nextStepAt', label: 'Next step at', defaultWidth: 140, minWidth: 120, sortable: false },
+  { id: 'daysInFunnel', label: 'Days in funnel', defaultWidth: 115, minWidth: 95, sortable: false }
 ];
 
 interface DataTableProps {
@@ -735,6 +740,34 @@ export const DataTable: React.FC<DataTableProps> = ({
                           {isColVisible('created') && (
                             <td className="px-3 border-r border-[#E6E6E3]/70 text-[#6B6B66] tabular-nums">
                               {lead.dateCaptured ? new Date(lead.dateCaptured).toLocaleDateString('en-IN') : '—'}
+                            </td>
+                          )}
+
+                          {/* 13. Journey Status */}
+                          {isColVisible('journeyStatus') && (
+                            <td className="px-3 border-r border-[#E6E6E3]/70">
+                              <StageChip stage={getJourneyStatus(lead).label} />
+                            </td>
+                          )}
+
+                          {/* 14. Next Step */}
+                          {isColVisible('nextStep') && (
+                            <td className="px-3 border-r border-[#E6E6E3]/70 text-[#1F1F1D] truncate max-w-[170px]">
+                              {getRealNextStep(lead).step || <span className="text-[#B42318]">Missing</span>}
+                            </td>
+                          )}
+
+                          {/* 15. Next Step At */}
+                          {isColVisible('nextStepAt') && (
+                            <td className="px-3 border-r border-[#E6E6E3]/70 text-[#6B6B66] tabular-nums">
+                              {getRealNextStep(lead).at || <span className="text-[#B42318]">—</span>}
+                            </td>
+                          )}
+
+                          {/* 16. Days in Funnel */}
+                          {isColVisible('daysInFunnel') && (
+                            <td className="px-3 border-r border-[#E6E6E3]/70 tabular-nums font-medium">
+                              Day {getDaysInFunnel(lead)}/10
                             </td>
                           )}
 

@@ -10,6 +10,11 @@ import {
   formatProgramName
 } from '../../utils/tableFormatters';
 import {
+  getJourneyStatus,
+  journeyStatusToCanonicalStage,
+  type JourneyStatus
+} from '../../utils/leadJourney';
+import {
   Phone,
   MessageSquare,
   Clock,
@@ -28,6 +33,17 @@ export const KANBAN_STAGES: Stage[] = [
   'Lost'
 ];
 
+export const KANBAN_JOURNEY_STAGES: JourneyStatus[] = [
+  'New',
+  'Contacting',
+  'Qualified',
+  'Pitched',
+  'Follow-up',
+  'Won',
+  'Disqualified',
+  'Nurture'
+];
+
 interface KanbanViewProps {
   leads: Lead[];
   onOpenLead: (lead: Lead) => void;
@@ -35,6 +51,7 @@ interface KanbanViewProps {
   onRequestLostReason: (lead: Lead) => void;
   isAdmin?: boolean;
   onAddLeadInStage?: (stage: Stage) => void;
+  groupBy?: 'stage' | 'journey';
 }
 
 export const KanbanView: React.FC<KanbanViewProps> = ({
@@ -43,26 +60,27 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   onUpdateStage,
   onRequestLostReason,
   isAdmin = false,
-  onAddLeadInStage
+  onAddLeadInStage,
+  groupBy = 'stage'
 }) => {
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
-  const [dragOverCol, setDragOverCol] = useState<Stage | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<string | null>(null);
 
   const handleDragStart = (e: React.DragEvent, id: string) => {
     e.dataTransfer.setData('text/plain', id);
     setDraggedLeadId(id);
   };
 
-  const handleDragOver = (e: React.DragEvent, stage: Stage) => {
+  const handleDragOver = (e: React.DragEvent, col: string) => {
     e.preventDefault();
-    setDragOverCol(stage);
+    setDragOverCol(col);
   };
 
   const handleDragLeave = () => {
     setDragOverCol(null);
   };
 
-  const handleDrop = (e: React.DragEvent, targetStage: Stage) => {
+  const handleDrop = (e: React.DragEvent, col: string) => {
     e.preventDefault();
     const id = e.dataTransfer.getData('text/plain') || draggedLeadId;
     setDragOverCol(null);
@@ -72,7 +90,12 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     const lead = leads.find((l) => l.id === id);
     if (!lead) return;
 
-    if (targetStage === 'Lost') {
+    const targetStage: Stage =
+      groupBy === 'journey'
+        ? journeyStatusToCanonicalStage(col as JourneyStatus)
+        : (col as Stage);
+
+    if (targetStage === 'Lost' || targetStage === 'Unqualified' || targetStage === 'Nurture') {
       onRequestLostReason(lead);
       return;
     }
@@ -85,10 +108,15 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     onUpdateStage(id, targetStage);
   };
 
+  const columns: string[] = groupBy === 'journey' ? KANBAN_JOURNEY_STAGES : KANBAN_STAGES;
+
   return (
     <div className="w-full h-full overflow-x-auto overflow-y-hidden bg-[#F7F7F5] p-3 flex gap-3 select-none">
-      {KANBAN_STAGES.map((stage) => {
+      {columns.map((stage) => {
         const stageLeads = leads.filter((l) => {
+          if (groupBy === 'journey') {
+            return getJourneyStatus(l).status === stage;
+          }
           const s = (l.crmStage || 'New Lead').trim();
           if (stage === 'New Lead') {
             return s === 'New Lead' || s === 'New';
@@ -159,7 +187,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                 </span>
                 {onAddLeadInStage && (
                   <button
-                    onClick={() => onAddLeadInStage(stage)}
+                    onClick={() => onAddLeadInStage((groupBy === 'journey' ? journeyStatusToCanonicalStage(stage as JourneyStatus) : stage) as Stage)}
                     className="p-0.5 text-[#6B6B66] hover:text-[#1F1F1D] rounded"
                     title={`Add lead to ${stage}`}
                   >

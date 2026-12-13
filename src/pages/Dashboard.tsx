@@ -8,7 +8,9 @@ import { LeadPanel } from '../components/LeadPanel';
 import { StageChip } from '../components/ui/StageChip';
 import { Button } from '../components/ui/Button';
 import MetaLeadSimulatorModal from '../components/MetaLeadSimulatorModal';
+import { ExitReasonModal, type ExitMode } from '../components/LostReasonModal';
 import { formatPhoneNumber } from '../utils/tableFormatters';
+import { isStuck, getDaysInFunnel, getJourneyStatus } from '../utils/leadJourney';
 import {
   Users,
   AlertCircle,
@@ -31,12 +33,15 @@ export default function Dashboard() {
     salespeople = [],
     assignLead,
     autoDistributeRoundRobin,
-    logCall
+    logCall,
+    recordJourneyEvent
   } = useApp();
   const navigate = useNavigate();
 
   const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
   const [selectedCohort, setSelectedCohort] = useState<'all' | 'ai-pm' | 'ai-builder' | 'ai-gtm'>('all');
+  const [eveningSelectedIds, setEveningSelectedIds] = useState<string[]>([]);
+  const [eveningExitMode, setEveningExitMode] = useState<ExitMode | null>(null);
 
   // Side Panel state
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -840,6 +845,133 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+
+      {/* ADMIN EVENING REVIEW: Active leads > 10 days or missing next step */}
+      {(() => {
+        const eveningReviewLeads = filteredLeads.filter((l: Lead) => isStuck(l).stuck);
+        return (
+          <div className="bg-white border border-[#E6E6E3] rounded-lg p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E6E6E3] pb-3">
+              <div>
+                <h2 className="text-[15px] font-semibold text-[#1F1F1D] flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#B42318]" />
+                  <span>Evening Review — Stuck &amp; Missing Next Step ({eveningReviewLeads.length})</span>
+                </h2>
+                <p className="text-[12px] text-[#6B6B66]">
+                  Active leads past the 10-day funnel limit or missing a scheduled next step/date.
+                </p>
+              </div>
+              {eveningSelectedIds.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-[#6B6B66] tabular-nums">
+                    {eveningSelectedIds.length} selected
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setEveningExitMode('Nurture')}
+                    className="h-7 text-xs"
+                  >
+                    Move to Nurture
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => setEveningExitMode('Disqualified')}
+                    className="h-7 text-xs"
+                  >
+                    Disqualify
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {eveningReviewLeads.length === 0 ? (
+              <div className="py-4 text-xs text-[#17673A] bg-[#DDF4E4]/40 border border-[#C3ECD0] rounded-md text-center font-medium">
+                All active leads are within 10 days and have a scheduled next step.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E6E6E3] max-h-72 overflow-y-auto">
+                {eveningReviewLeads.slice(0, 25).map((lead: Lead) => {
+                  const stuck = isStuck(lead);
+                  const checked = eveningSelectedIds.includes(lead.id);
+                  return (
+                    <div key={lead.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEveningSelectedIds((prev) =>
+                              prev.includes(lead.id) ? prev.filter((i) => i !== lead.id) : [...prev, lead.id]
+                            )
+                          }
+                          className="rounded border-[#E6E6E3]"
+                        />
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenLeadPanel(lead)}
+                            className="font-semibold text-[#1F1F1D] hover:text-[#3B4BDB] truncate cursor-pointer"
+                          >
+                            {lead.fullName}
+                          </button>
+                          <div className="text-[11px] text-[#6B6B66]">
+                            {getJourneyStatus(lead).label} · {lead.assignedSalesperson || 'Unassigned'} · Day {getDaysInFunnel(lead)}/10
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="px-2 py-0.5 rounded bg-[#FEF3F2] border border-[#FECDCA] text-[#B42318] text-[10px] font-medium">
+                          {stuck.reasons.join(' · ')}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenLeadPanel(lead)}
+                          className="h-7 text-[11px] text-[#3B4BDB]"
+                        >
+                          Inspect
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Exit Reason Modal for Evening Review Bulk Actions */}
+      <ExitReasonModal
+        isOpen={eveningExitMode !== null}
+        mode={eveningExitMode || 'Nurture'}
+        leadName={`${eveningSelectedIds.length} selected leads`}
+        onClose={() => setEveningExitMode(null)}
+        onConfirm={(reason, notes, revisitDate) => {
+          const isNurture = eveningExitMode === 'Nurture';
+          eveningSelectedIds.forEach((id) => {
+            recordJourneyEvent(
+              id,
+              'journey_exited',
+              { exitType: eveningExitMode, reason, notes, bulkEveningReview: true },
+              {
+                crmStage: isNurture ? 'Nurture' : 'Unqualified',
+                exitReason: reason,
+                exitNote: notes || '',
+                exitedAt: new Date().toISOString(),
+                ...(isNurture && revisitDate ? { nurtureRevisitAt: revisitDate } : {}),
+                nextStep: undefined,
+                nextStepAt: undefined
+              }
+            );
+          });
+          setEveningSelectedIds([]);
+          setEveningExitMode(null);
+          showDashboardToast(`Updated ${eveningSelectedIds.length} leads to ${isNurture ? 'Nurture' : 'Disqualified'}.`);
+        }}
+      />
 
       {/* Meta Simulator Modal */}
       {isSimulatorOpen && (

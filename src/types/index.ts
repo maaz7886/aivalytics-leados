@@ -22,6 +22,7 @@ export interface Salesperson {
 
 export type Stage =
   | 'New Lead'
+  | 'Contacting'
   | 'Call Pending'
   | 'Call Later'
   | 'Did Not Pick The Call'
@@ -33,6 +34,7 @@ export type Stage =
   | 'Follow-Up 2'
   | 'Follow-Up 3'
   | 'Qualified'
+  | 'Pitched'
   | 'Payment Discussion'
   | 'Payment Pending'
   | 'Mentor Session Scheduled'
@@ -40,6 +42,7 @@ export type Stage =
   | 'Joined Session'
   | 'Not Interested'
   | 'Unqualified'
+  | 'Nurture'
   | 'Lost'
   | 'Converted';
 
@@ -281,6 +284,30 @@ export interface Lead {
   nextTask?: NextTask | null;
   activities?: ActivityRecord[];
   paymentRecords?: PaymentRecord[];
+
+  // Lead Journey — AI-Native PM 10-Day Funnel
+  journeyEnteredAt?: string;
+  journeyContactAttempts?: number;
+  journeyWhatsappCount?: number;
+  journeyFollowupCount?: number;
+  nextStep?: string;
+  nextStepAt?: string;
+  nextStepType?: 'Call' | 'WhatsApp' | 'Demo callback' | 'Live session' | 'Call with Maaz' | 'Close the file' | 'Payment';
+  exitReason?: string;
+  exitNote?: string;
+  exitedAt?: string;
+  bantNeed?: string;
+  bantBudget?: string;
+  bantAuthority?: string;
+  bantTimeline?: string;
+  bantResult?: 'Fit' | 'Not fit' | 'Builder handover';
+  pitchedAt?: string;
+  connectedAt?: string;
+  discountOffered?: boolean;
+  discountOfferedAt?: string;
+  discountDeadline?: string;
+  nurtureRevisitAt?: string;
+  closeFileReply?: '1' | '2' | '3' | 'none';
   leadTemperature: 'Hot' | 'Warm' | 'Cold';
   lastContacted: string;
   nextFollowUp: string;

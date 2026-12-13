@@ -5,7 +5,6 @@ import { useApp } from '../context/AppContext';
 import {
   MENTOR_PRESETS,
   DEMO_SESSION_PRESETS,
-  calculate48HourWorkingSla,
   generateMentorWhatsAppMessage
 } from '../utils/cadenceUtils';
 import {
@@ -18,6 +17,8 @@ import {
   getPostWebinarDualProposalWhatsApp
 } from '../utils/offeringTemplates';
 import LeadTimeline from './LeadTimeline';
+import { LeadJourneySection } from './LeadJourneySection';
+import { getDaysInFunnel } from '../utils/leadJourney';
 import {
   Phone,
   MessageSquare,
@@ -198,7 +199,6 @@ export default function LeadDetailModal({
     `Hi ${lead.fullName.split(' ')[0]}, this is regarding your application for ${lead.programName || 'Aivalytics AI'}.`
   )}`;
 
-  const sla = calculate48HourWorkingSla(lead.dateCaptured || lead.dateOfFillingForm);
   const callsAttempted = lead.outreachCadence?.callsAttempted ?? lead.numberOfCalls ?? 0;
   const waTouches = lead.outreachCadence?.whatsappAttempted ?? 0;
 
@@ -427,7 +427,7 @@ export default function LeadDetailModal({
         <div className="px-6 py-2 bg-emerald-50/60 dark:bg-emerald-950/30 border-b border-emerald-100 dark:border-emerald-900/40 flex items-center justify-between text-xs text-emerald-900 dark:text-emerald-200 flex-wrap gap-2">
           <div className="flex items-center gap-3">
             <span className="font-semibold">
-              ⏰ SLA: {sla.isWithin48Hours ? `${sla.remainingHours.toFixed(1)}h remaining (7am–8pm)` : '48h Cycle Expired'}
+              📅 Day {getDaysInFunnel(lead)} of 10 in Funnel
             </span>
             <span className="text-gray-300 dark:text-gray-600">•</span>
             <span>
@@ -503,6 +503,8 @@ export default function LeadDetailModal({
                 </select>
               </div>
             </div>
+
+            <LeadJourneySection lead={lead} />
 
             {/* Ingestion & Qualification Details */}
             <div className="p-4 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2.5 text-xs">
