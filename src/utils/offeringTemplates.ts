@@ -41,8 +41,8 @@ export const CORE_OFFERINGS: Record<'workshop-3day' | 'ai-pm', OfferingDefinitio
     badge: 'Flagship 3-Month Master Program',
     duration: '3 Months',
     schedule: 'Every Saturday & Sunday (10:00 AM – 1:00 PM IST) + Midweek Strategy Office Hours',
-    price: 49999,
-    regularPrice: 75000,
+    price: 35000,
+    regularPrice: 55000,
     description: 'The premier industry-accredited program designed to transform Product & Project Managers into elite AI-Native PMs through 4 recognized industry certifications.',
     certifications: [
       'Certification 1: AI-Native Product Ideation & PRD Engineering',

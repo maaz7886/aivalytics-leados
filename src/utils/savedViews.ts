@@ -1,6 +1,6 @@
 // src/utils/savedViews.ts
 import type { Lead } from '../types';
-import { getJourneyStatus, isStuck } from './leadJourney';
+import { getJourneyStatus, isJourneyExited, isStuck } from './leadJourney';
 
 export interface SavedViewDefinition {
   id: string;
@@ -19,15 +19,16 @@ export function getSavedViewCounts(leads: Lead[], _currentUserId?: string, _repN
       (l) => !l.assignedSalesperson || l.assignedSalesperson === 'Unassigned' || l.assignedSalesperson.trim() === ''
     ).length,
     todayFollowups: leads.filter((l) => {
-      const due = l.nextTask?.dueDateTime || l.nextFollowUp || '';
+      if (isJourneyExited(l)) return false;
+      const due = l.nextStepAt || l.nextTask?.dueDateTime || l.nextFollowUp || '';
       return due.startsWith(todayStr);
     }).length,
     overdue: leads.filter((l) => {
-      const due = l.nextTask?.dueDateTime || l.nextFollowUp || '';
+      if (isJourneyExited(l)) return false;
+      const due = l.nextStepAt || l.nextTask?.dueDateTime || l.nextFollowUp || '';
       if (!due) return false;
-      const isClosed = l.crmStage === 'Lost' || l.crmStage === 'Unqualified' || l.crmStage === 'Converted' || l.enrollmentStatus === 'Enrolled';
-      if (isClosed) return false;
-      return new Date(due).getTime() < now.getTime() && !due.startsWith(todayStr);
+      const parsed = new Date(due);
+      return !Number.isNaN(parsed.getTime()) && parsed.getTime() < now.getTime();
     }).length,
     hot: leads.filter((l) => {
       const temp = (l as any).temperature || (l as any).leadTemperature || 'Warm';

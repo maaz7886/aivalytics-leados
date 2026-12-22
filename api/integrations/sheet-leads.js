@@ -3,6 +3,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
+import { redactSyncErrorMessage } from '../_lib/metaLeadService.js';
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
@@ -48,8 +49,17 @@ function resolveProgram(programInput) {
 }
 
 export default async function handler(req, res) {
-  // CORS configuration
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Origin');
+  const origin = req.headers?.origin;
+  const isAllowedOrigin =
+    typeof origin === 'string' &&
+    (/^https:\/\/([a-z0-9-]+\.)*aivalytics-leados\.vercel\.app$/i.test(origin) ||
+      /^https:\/\/[a-z0-9-]+-[a-z0-9-]+\.vercel\.app$/i.test(origin) ||
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin));
+  if (isAllowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization');
 
@@ -86,6 +96,9 @@ export default async function handler(req, res) {
 
     if (rawLeads.length === 0 || !rawLeads[0] || Object.keys(rawLeads[0]).length === 0) {
       return res.status(400).json({ error: 'No lead rows provided in request body' });
+    }
+    if (rawLeads.length > 100) {
+      return res.status(400).json({ error: 'Batch size exceeds maximum of 100 lead rows per request.' });
     }
 
     // 2. Fetch Active Sales Reps for Capacity-Aware Auto-Assignment
@@ -202,6 +215,10 @@ export default async function handler(req, res) {
 
         const newLeadId = `lead-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
 
+        const firstCallDueIso = new Date(
+          (Number.isFinite(capturedMs) ? capturedMs : Date.now()) + 5 * 60_000
+        ).toISOString();
+
         const insertPayload = {
           id: newLeadId,
           full_name: fullName,
@@ -229,6 +246,12 @@ export default async function handler(req, res) {
           crm_stage: 'New Lead',
           lead_temperature: 'Hot',
           last_contacted: 'Not Contacted',
+          journey_entered_at: capturedAt,
+          next_step: 'First call',
+          next_step_at: firstCallDueIso,
+          next_step_type: 'Call',
+          next_task: 'First call',
+          next_follow_up: firstCallDueIso.slice(0, 10),
           fit_score: 85,
           intent_score: 85,
           date_captured: capturedAt,
@@ -255,37 +278,44 @@ export default async function handler(req, res) {
         }
 
         // 6. Write Timeline Audit Entries
-        await supabase.from('lead_timeline').insert([
-          {
-            id: `evt-sync-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-            lead_id: newLeadId,
-            event_type: 'synced_from_sheet',
-            performed_by: 'System',
-            performed_by_name: 'Google Sheet Sync',
-            details: {
-              source: 'Meta Ads Google Sheet',
-              metaLeadId,
-              campaign: campaignName,
-              adSet: adSetName,
-              ad: adName,
-              form: formName
+        try {
+          const { error: timelineErr } = await supabase.from('lead_timeline').insert([
+            {
+              id: `evt-sync-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+              lead_id: newLeadId,
+              event_type: 'synced_from_sheet',
+              performed_by: 'System',
+              performed_by_name: 'Google Sheet Sync',
+              details: {
+                source: 'Meta Ads Google Sheet',
+                metaLeadId,
+                campaign: campaignName,
+                adSet: adSetName,
+                ad: adName,
+                form: formName
+              },
+              created_at: nowIso
             },
-            created_at: nowIso
-          },
-          {
-            id: `evt-assign-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-            lead_id: newLeadId,
-            event_type: 'assigned',
-            performed_by: 'System',
-            performed_by_name: 'Auto-Assign Engine',
-            details: {
-              assignedTo: assignedRep,
-              method: 'Round-Robin Capacity Allocation',
-              todayCount: repTodayCounts[assignedRep]
-            },
-            created_at: nowIso
+            {
+              id: `evt-assign-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+              lead_id: newLeadId,
+              event_type: 'assigned',
+              performed_by: 'System',
+              performed_by_name: 'Auto-Assign Engine',
+              details: {
+                assignedTo: assignedRep,
+                method: 'Round-Robin Capacity Allocation',
+                todayCount: repTodayCounts[assignedRep]
+              },
+              created_at: nowIso
+            }
+          ]);
+          if (timelineErr) {
+            console.warn(`[Sync API] Timeline insert skipped for ${newLeadId}:`, timelineErr.message);
           }
-        ]).catch(() => {});
+        } catch (timelineEx) {
+          console.warn(`[Sync API] Timeline insert failed for ${newLeadId}:`, timelineEx?.message);
+        }
 
         results.push({
           rowId,
@@ -296,26 +326,34 @@ export default async function handler(req, res) {
         });
         successCount++;
       } catch (rowErr) {
-        console.error(`[Sync API Error on Row ${rowId}]:`, rowErr.message);
+        const safeRowError = redactSyncErrorMessage(rowErr?.message) || 'Failed to process lead row';
+        console.error(`[Sync API Error on Row ${rowId}]:`, safeRowError);
         results.push({
           rowId,
           status: 'Error',
-          error: rowErr.message || 'Failed to process lead row'
+          error: safeRowError
         });
         errorCount++;
       }
     }
 
     // 7. Write to Integration Sync Logs
-    await supabase.from('integration_sync_logs').insert({
-      id: `synclog-${Date.now()}`,
-      source: 'Google Sheet',
-      leads_count: rawLeads.length,
-      success_count: successCount,
-      error_count: errorCount,
-      errors: results.filter((r) => r.status === 'Error'),
-      created_at: new Date().toISOString()
-    }).catch(() => {});
+    try {
+      const { error: syncLogErr } = await supabase.from('integration_sync_logs').insert({
+        id: `synclog-${Date.now()}`,
+        source: 'Google Sheet',
+        leads_count: rawLeads.length,
+        success_count: successCount,
+        error_count: errorCount,
+        errors: results.filter((r) => r.status === 'Error'),
+        created_at: new Date().toISOString()
+      });
+      if (syncLogErr) {
+        console.warn('[Sync API] Integration sync log skipped:', syncLogErr.message);
+      }
+    } catch (syncLogEx) {
+      console.warn('[Sync API] Integration sync log failed:', syncLogEx?.message);
+    }
 
     return res.status(200).json({
       success: true,
@@ -325,7 +363,8 @@ export default async function handler(req, res) {
       results
     });
   } catch (globalErr) {
-    console.error('[Sync API Global Exception]:', globalErr);
-    return res.status(500).json({ error: globalErr.message || 'Internal Server Error' });
+    const safeError = redactSyncErrorMessage(globalErr?.message) || 'Internal Server Error';
+    console.error('[Sync API Global Exception]:', safeError);
+    return res.status(500).json({ error: safeError });
   }
 }

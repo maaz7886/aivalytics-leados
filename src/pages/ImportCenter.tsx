@@ -24,8 +24,10 @@ import {
 import { Button } from '../components/ui/Button';
 import {
   normalizePhoneForDedup,
-  humanizeQuestionLabel
+  humanizeQuestionLabel,
+  detectColumnMappingTarget
 } from '../services/leadIngestionService';
+import { downloadCsv, downloadXlsx } from '../utils/exportUtils';
 import type { MappingTemplate, CustomFieldType, ImportBatchConflict } from '../types';
 
 export default function ImportCenter() {
@@ -138,11 +140,15 @@ export default function ImportCenter() {
       const reader = new FileReader();
       reader.onload = (evt) => {
         try {
-          const bstr = evt.target?.result;
-          const wb = XLSX.read(bstr, { type: 'binary' });
+          const buffer = evt.target?.result;
+          if (!(buffer instanceof ArrayBuffer)) {
+            setParseError('Unable to read spreadsheet binary buffer.');
+            return;
+          }
+          const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
           const wsname = wb.SheetNames[0];
           const ws = wb.Sheets[wsname];
-          const data: any[] = XLSX.utils.sheet_to_json(ws);
+          const data: any[] = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
           if (data && data.length > 0) {
             setupParsedData(data, selectedFile.name);
           } else {
@@ -152,7 +158,7 @@ export default function ImportCenter() {
           setParseError(`Failed to parse Excel file: ${err.message}`);
         }
       };
-      reader.readAsBinaryString(selectedFile);
+      reader.readAsArrayBuffer(selectedFile);
     } else {
       // PapaParse CSV
       Papa.parse(selectedFile, {
@@ -173,48 +179,65 @@ export default function ImportCenter() {
     }
   };
 
-  const handleProcessGoogleSheet = () => {
+  const buildGoogleSheetCsvExportUrl = (rawUrl: string): string | null => {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'https:') return null;
+      if (parsed.pathname.endsWith('/export') && parsed.searchParams.get('format') === 'csv') {
+        return parsed.toString();
+      }
+      if (parsed.searchParams.get('output') === 'csv') {
+        return parsed.toString();
+      }
+      const match = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+      if (!match) return null;
+      const sheetId = match[1];
+      let gid = parsed.searchParams.get('gid') || '';
+      if (!gid && parsed.hash) {
+        const hashGid = parsed.hash.match(/gid=([0-9]+)/);
+        if (hashGid) gid = hashGid[1];
+      }
+      return `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv${gid ? `&gid=${gid}` : ''}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleProcessGoogleSheet = async () => {
     if (!googleSheetUrl.trim()) return;
     setParseError(null);
-    setSourceName(`Google Sheet (${googleSheetUrl.slice(0, 32)}...)`);
+    const exportUrl = buildGoogleSheetCsvExportUrl(googleSheetUrl);
+    if (!exportUrl) {
+      setParseError('Invalid Google Sheet URL. Paste a standard https://docs.google.com/spreadsheets/d/... URL.');
+      return;
+    }
 
-    const sampleSheetRows = [
-      {
-        'Full Name': 'Kunal Singhania',
-        'Mobile': '+91 98220 11223',
-        'Email Address': 'kunal.singhania@techcorp.in',
-        'City': 'Pune',
-        "what's_your_current_role?": 'technical_project_manager',
-        'years_of_experience': '6',
-        'current_company': 'TechCorp Solutions',
-        'primary_goal': 'grow_in_pm_role',
-        'laptop_available': 'Yes'
-      },
-      {
-        'Full Name': 'Sneha Rao',
-        'Mobile': '+91 98112 33445',
-        'Email Address': 'sneha.rao@innovate.co',
-        'City': 'Bengaluru',
-        "what's_your_current_role?": 'software_engineer',
-        'years_of_experience': '4',
-        'current_company': 'Innovate Labs',
-        'primary_goal': 'switch_to_pm',
-        'laptop_available': 'Yes'
-      },
-      {
-        'Full Name': 'Aditya Verma',
-        'Mobile': '+91 98334 55667',
-        'Email Address': 'aditya.v@deloitte.com',
-        'City': 'Mumbai',
-        "what's_your_current_role?": 'management_consultant',
-        'years_of_experience': '5',
-        'current_company': 'Deloitte India',
-        'primary_goal': 'build_ai_products',
-        'laptop_available': 'Yes'
+    setIsImporting(true);
+    try {
+      const resp = await fetch(exportUrl);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} — ensure the sheet is shared as "Anyone with the link can view" or published to web as CSV.`);
       }
-    ];
+      const csvText = await resp.text();
+      if (!csvText.trim() || /^\s*<(!DOCTYPE|html)/i.test(csvText)) {
+        throw new Error('Google returned a login/HTML page instead of CSV. Share the sheet publicly ("Anyone with the link -> Viewer") or download as CSV/XLSX.');
+      }
 
-    setupParsedData(sampleSheetRows, 'Google Sheet Import');
+      const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true, dynamicTyping: false });
+      const rows = (parsed.data || []) as Record<string, any>[];
+      if (rows.length === 0) {
+        setParseError('The Google Sheet returned 0 data rows.');
+        return;
+      }
+      setSourceName(`Google Sheet (${googleSheetUrl.slice(0, 32)}...)`);
+      setupParsedData(rows, 'Google Sheet Import');
+    } catch (err: any) {
+      setParseError(
+        `Could not fetch Google Sheet CSV: ${err?.message || 'Network or CORS error.'} Download the sheet as CSV/Excel and upload it directly.`
+      );
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   const handleProcessPaste = () => {
@@ -262,35 +285,7 @@ export default function ImportCenter() {
       if (matchedTemplate && matchedTemplate.mappings[h]) {
         initialMappings[h] = matchedTemplate.mappings[h];
       } else {
-        const norm = h.toLowerCase().trim();
-        if (['full name', 'fullname', 'name', 'candidate', 'student name', 'lead name'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'fullName' };
-        } else if (['first name', 'firstname'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'firstName' };
-        } else if (['last name', 'lastname'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'lastName' };
-        } else if (['phone', 'phone number', 'mobile', 'mobile number', 'contact no', 'contact number', 'whatsapp', 'whatsapp number'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'phone' };
-        } else if (['email', 'email address', 'email id'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'email' };
-        } else if (['city', 'location', 'town'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'city' };
-        } else if (['current role', 'role', 'designation', 'job title', "what's your current role?", "what's_your_current_role?"].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'currentRole' };
-        } else if (['experience', 'years of experience', 'work experience', 'total experience'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'yearsOfExperience' };
-        } else if (['company', 'current company', 'organization'].includes(norm)) {
-          initialMappings[h] = { targetType: 'core', targetKey: 'currentCompany' };
-        } else {
-          const matchedCf = customFields.find(
-            (cf) => cf.key.toLowerCase() === norm || cf.label.toLowerCase() === norm
-          );
-          if (matchedCf) {
-            initialMappings[h] = { targetType: 'custom', targetKey: matchedCf.key, customFieldId: matchedCf.id };
-          } else {
-            initialMappings[h] = { targetType: 'answer', targetKey: norm.replace(/\s+/g, '_') };
-          }
-        }
+        initialMappings[h] = detectColumnMappingTarget(h, customFields);
       }
     });
 
@@ -306,6 +301,8 @@ export default function ImportCenter() {
 
   const coreFieldOptions = [
     { key: 'fullName', label: 'Full Name' },
+    { key: 'firstName', label: 'First Name' },
+    { key: 'lastName', label: 'Last Name' },
     { key: 'phone', label: 'Phone Number' },
     { key: 'email', label: 'Email Address' },
     { key: 'city', label: 'City' },
@@ -387,19 +384,24 @@ export default function ImportCenter() {
 
       let phoneVal = '';
       let nameVal = '';
+      let firstNameVal = '';
+      let lastNameVal = '';
       let emailVal = '';
 
       Object.entries(columnMappings).forEach(([header, cfg]) => {
         if (cfg.targetType === 'core') {
           if (cfg.targetKey === 'phone') phoneVal = String(effectiveRow[header] || '');
           if (cfg.targetKey === 'fullName') nameVal = String(effectiveRow[header] || '');
+          if (cfg.targetKey === 'firstName') firstNameVal = String(effectiveRow[header] || '');
+          if (cfg.targetKey === 'lastName') lastNameVal = String(effectiveRow[header] || '');
           if (cfg.targetKey === 'email') emailVal = String(effectiveRow[header] || '').toLowerCase().trim();
         }
       });
 
+      const resolvedName = (nameVal || `${firstNameVal} ${lastNameVal}`.trim()).trim();
       const normPhone = normalizePhoneForDedup(phoneVal);
 
-      if (!nameVal.trim()) {
+      if (!resolvedName) {
         missingNameCount++;
         return { index: idx, row: effectiveRow, status: 'invalid', message: 'Missing name' };
       }
@@ -438,7 +440,7 @@ export default function ImportCenter() {
 
   const handleExecuteImport = () => {
     setIsImporting(true);
-    setImportProgress(15);
+    setImportProgress(25);
 
     const finalRowsToIngest = rawRows
       .map((row, idx) => ({ ...row, ...(editedCells[idx] || {}) }))
@@ -448,55 +450,87 @@ export default function ImportCenter() {
       handleSaveCurrentTemplate();
     }
 
-    setTimeout(() => {
-      setImportProgress(60);
+    const batchSource =
+      sourceType === 'csv' ? 'CSV import' : sourceType === 'google_sheet' ? 'Google Sheet' : 'Paste';
 
-      setTimeout(() => {
-        const batchSource =
-          sourceType === 'csv' ? 'CSV import' : sourceType === 'google_sheet' ? 'Google Sheet' : 'Paste';
+    const result = ingestImportBatch(finalRowsToIngest, {
+      source: batchSource,
+      sourceName: sourceName || 'Lead Import',
+      programChoice,
+      programColumn,
+      assignedOwner,
+      tag: batchTag || sourceName,
+      template: {
+        id: 'temp',
+        name: sourceName,
+        sourceType: batchSource,
+        mappings: columnMappings,
+        updatedAt: new Date().toISOString()
+      }
+    });
 
-        const result = ingestImportBatch(finalRowsToIngest, {
-          source: batchSource,
-          sourceName: sourceName || 'Lead Import',
-          programChoice,
-          programColumn,
-          assignedOwner,
-          tag: batchTag || sourceName,
-          template: {
-            id: 'temp',
-            name: sourceName,
-            sourceType: batchSource,
-            mappings: columnMappings,
-            updatedAt: new Date().toISOString()
-          }
-        });
-
-        setImportProgress(100);
-        setIsImporting(false);
-        setImportResult(result);
-        setCurrentStep(5);
-        showToast(`Import completed: ${result.counts.new} new, ${result.counts.updated} updated`);
-      }, 500);
-    }, 400);
+    setImportProgress(100);
+    setIsImporting(false);
+    setImportResult(result);
+    setCurrentStep(5);
+    showToast(`Import completed: ${result.counts.new} new, ${result.counts.updated} updated`);
   };
 
   const handleDownloadErrors = () => {
     if (!importResult?.errors || importResult.errors.length === 0) return;
-    const csvContent = Papa.unparse(
-      importResult.errors.map((e: any) => ({
-        Row: e.row,
-        Reason: e.reason,
-        ...e.raw
-      }))
+    const rawKeys: string[] = Array.from(
+      new Set<string>(
+        importResult.errors.flatMap((e: any) =>
+          e?.raw && typeof e.raw === 'object' ? Object.keys(e.raw) : []
+        )
+      )
     );
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `import_errors_${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const headers = ['Row', 'Reason', ...rawKeys];
+    const rows = importResult.errors.map((e: any) => [
+      e.row,
+      e.reason,
+      ...rawKeys.map((k) => (e?.raw ? e.raw[k] : ''))
+    ]);
+    downloadCsv(`import_errors_${Date.now()}.csv`, headers, rows);
+  };
+
+  const SAMPLE_TEMPLATE_ROWS = [
+    {
+      'Full Name': 'Aarav Mehta',
+      Phone: '+91 98220 11223',
+      Email: 'aarav.mehta@example.com',
+      City: 'Bengaluru',
+      Program: 'AI-Native PM',
+      'Current Role': 'Product Manager',
+      'Current Company': 'Flipkart',
+      'Years of Experience': 5,
+      Industry: 'E-Commerce',
+      'Primary Goal': 'Build AI-native workflows and scale PM impact'
+    },
+    {
+      'Full Name': 'Priya Nair',
+      Phone: '+91 98112 33445',
+      Email: 'priya.nair@example.com',
+      City: 'Mumbai',
+      Program: 'AI Builder',
+      'Current Role': 'Engineering Lead',
+      'Current Company': 'Razorpay',
+      'Years of Experience': 7,
+      Industry: 'Fintech',
+      'Primary Goal': 'Deploy production AI agents quickly'
+    }
+  ];
+
+  const handleDownloadSampleCsv = () => {
+    const headers = Object.keys(SAMPLE_TEMPLATE_ROWS[0]);
+    const rows = SAMPLE_TEMPLATE_ROWS.map((r) => headers.map((h) => (r as Record<string, any>)[h]));
+    downloadCsv('LeadOS_Sample_Import_Template.csv', headers, rows);
+    showToast('Downloaded LeadOS_Sample_Import_Template.csv');
+  };
+
+  const handleDownloadSampleXlsx = () => {
+    downloadXlsx('LeadOS_Sample_Import_Template.xlsx', 'Sample_Leads', SAMPLE_TEMPLATE_ROWS);
+    showToast('Downloaded LeadOS_Sample_Import_Template.xlsx');
   };
 
   return (
@@ -650,18 +684,49 @@ export default function ImportCenter() {
               <div className="text-[12px] text-[#6B6B66] mt-1 mb-4">
                 Supports .csv, .xlsx, and .xls files from Meta Lead Ads, college drives, and offline forms.
               </div>
-              <Button
-                variant="primary"
-                size="md"
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  fileInputRef.current?.click();
-                }}
-                className="cursor-pointer"
-              >
-                Browse File
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <Button
+                  variant="primary"
+                  size="md"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                  className="cursor-pointer"
+                >
+                  Browse File
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDownloadSampleCsv();
+                  }}
+                  className="cursor-pointer flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Sample CSV</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDownloadSampleXlsx();
+                  }}
+                  className="cursor-pointer flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Sample Excel (.xlsx)</span>
+                </Button>
+              </div>
+              <div className="text-[11px] text-[#6B6B66] mt-4">
+                Uploading a custom CSV or Excel file? Any column header works — auto-detected fields map automatically, and extra columns can be mapped in Step 2 or saved as Q&A.
+              </div>
             </div>
           )}
 
@@ -687,9 +752,9 @@ export default function ImportCenter() {
                 variant="primary"
                 size="md"
                 onClick={handleProcessGoogleSheet}
-                disabled={!googleSheetUrl.trim()}
+                disabled={!googleSheetUrl.trim() || isImporting}
               >
-                Fetch & Parse Sheet
+                {isImporting ? 'Fetching CSV...' : 'Fetch & Parse Sheet'}
               </Button>
             </div>
           )}

@@ -757,9 +757,15 @@ export default function Settings() {
                 onChange={(e) => setApiKey(e.target.value)}
                 className="mt-1 w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 font-mono"
               />
-              <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 block">
-                ✓ Connected Key: {apiKey.substring(0, 10)}...
-              </span>
+              {apiKey.trim().length > 0 ? (
+                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 block">
+                  ✓ Key configured (••••••••)
+                </span>
+              ) : (
+                <span className="text-[11px] text-gray-500 mt-1 block">
+                  Optional client key stored in browser only — leave empty to use deterministic scoring.
+                </span>
+              )}
             </div>
           </div>
 

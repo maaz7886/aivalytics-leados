@@ -19,9 +19,7 @@ import { formatPhoneNumber, formatRelativeDue } from '../utils/tableFormatters';
 import {
   getWorkshopDirectSaleWhatsApp,
   getWebinarInviteWhatsApp,
-  getWebinarNoShowReplayWhatsApp,
-  getMentorMeetingWithMaazWhatsApp,
-  getAiPmFallbackToBuilderWhatsApp
+  getWebinarNoShowReplayWhatsApp
 } from '../utils/offeringTemplates';
 import { LostReasonModal } from './LostReasonModal';
 import { LeadJourneySection } from './LeadJourneySection';
@@ -39,10 +37,8 @@ export const CallingMode: React.FC<CallingModeProps> = ({
   onOpenSidePanel
 }) => {
   const {
-    logCall,
     updateLead,
     updateLeadStage,
-    updatePaymentState,
     addLead,
     currentUser,
     questionBank,
@@ -52,17 +48,9 @@ export const CallingMode: React.FC<CallingModeProps> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
   const currentLead = queue[currentIndex] || null;
 
-  // Post-call log state
-  const [outcome, setOutcome] = useState('Connected');
-  const [callNotes, setCallNotes] = useState('');
-  const [mandatoryAction, setMandatoryAction] = useState('Follow-up Call');
-  const [mandatoryDueDate, setMandatoryDueDate] = useState(() => {
-    const d = new Date(Date.now() + 86400000);
-    return d.toISOString().substring(0, 16).replace('T', ' ');
-  });
-
-  // Step 2C: Qualification state
+  // Step 2C: Qualification state & toast feedback
   const [qualAnswers, setQualAnswers] = useState<Record<string, any>>({});
+  const [qualSaved, setQualSaved] = useState(false);
 
   // Lost modal state
   const [isLostModalOpen, setIsLostModalOpen] = useState(false);
@@ -89,14 +77,9 @@ export const CallingMode: React.FC<CallingModeProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [currentIndex, queue.length, onClose]);
 
-  // Reset log form when switching lead
+  // Sync qualification answers when switching lead
   useEffect(() => {
-    setOutcome('Connected');
-    setCallNotes('');
-    setMandatoryAction('Follow-up Call');
-    setMandatoryDueDate(
-      new Date(Date.now() + 86400000).toISOString().substring(0, 16).replace('T', ' ')
-    );
+    setQualSaved(false);
     if (currentLead) {
       setQualAnswers(currentLead.customFields || {});
     } else {
@@ -145,17 +128,9 @@ export const CallingMode: React.FC<CallingModeProps> = ({
     }
   };
 
-  // Save log and advance
-  const handleSaveAndAdvance = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!callNotes.trim()) return;
-    const isExitOutcome = outcome === 'Not interested' || outcome === 'Unqualified' || outcome === 'Converted';
-    if (!isExitOutcome && (!mandatoryAction.trim() || !mandatoryDueDate.trim())) {
-      alert('Next step and due date/time are required for every active lead.');
-      return;
-    }
-
-    // Update custom fields and scoring
+  // Save Qualification custom fields & scoring cleanly without duplicating call logging
+  const handleSaveQualificationAnswers = () => {
+    if (!currentLead) return;
     const updatedCustom = { ...(currentLead.customFields || {}), ...qualAnswers };
     let newTemp = (currentLead as any).temperature || (currentLead as any).leadTemperature || 'Warm';
     if (!currentLead.temperatureLocked && scoringRules && scoringRules.length > 0) {
@@ -168,29 +143,8 @@ export const CallingMode: React.FC<CallingModeProps> = ({
       temperature: newTemp,
       leadTemperature: newTemp
     });
-
-    logCall(
-      currentLead.id,
-      outcome,
-      callNotes,
-      {
-        action: mandatoryAction,
-        dueDateTime: mandatoryDueDate,
-        notes: callNotes
-      }
-    );
-
-    handleNextLead();
-  };
-
-  const handleSendPayment = () => {
-    const fee = isAiBuilder ? 6999 : 49999;
-    updatePaymentState(currentLead.id, 'Payment link sent', fee);
-    const firstName = currentLead.fullName.split(' ')[0];
-    const waUrl = `https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=Hi%20${encodeURIComponent(
-      firstName
-    )},%20here%20is%20your%20program%20enrollment%20checkout%20link:%20https://aivalytics-leados.vercel.app/checkout/${currentLead.id}`;
-    window.open(waUrl, '_blank');
+    setQualSaved(true);
+    setTimeout(() => setQualSaved(false), 2000);
   };
 
   const handleOpenAiPmUpsell = () => {
@@ -410,311 +364,166 @@ export const CallingMode: React.FC<CallingModeProps> = ({
             )}
           </div>
 
-            {/* RIGHT COLUMN: Lead Journey + Sales Funnel Playbook + Post-Call Logger */}
+            {/* RIGHT COLUMN: Single-Source 10-Day Lead Journey + Qualification Q&A + Queue Nav */}
           <div className="overflow-y-auto p-5 space-y-4 bg-[#F7F7F5]/40 flex flex-col justify-between">
             <div className="space-y-4">
               <LeadJourneySection lead={currentLead} />
-              {/* PLAYBOOK CARD */}
-              <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
-                <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-1.5">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#1F1F1D]">
-                    <Sparkles className="w-3.5 h-3.5 text-[#3B4BDB]" />
-                    <span>
-                      {isAiBuilder
-                        ? 'AI Builder Sales Track (₹6,999)'
-                        : 'AI-PM 4-Attempt Sales Track (₹49,999)'}
+
+              {/* AI BUILDER OPTIONS (Shown only for Builder leads; AI-PM uses 10-Day Lead Journey above) */}
+              {isAiBuilder && (
+                <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-1.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#1F1F1D]">
+                      <Sparkles className="w-3.5 h-3.5 text-[#3B4BDB]" />
+                      <span>AI Builder Sales Track (₹6,999)</span>
+                    </div>
+                    <span className="text-[11px] font-medium text-[#17673A]">
+                      {isConverted ? 'Enrolled ✅' : 'Active Track'}
                     </span>
                   </div>
-                  <span className="text-[11px] font-medium text-[#17673A]">
-                    {isConverted ? 'Enrolled ✅' : 'Active Track'}
-                  </span>
-                </div>
 
-                {isAiBuilder ? (
-                  /* AI BUILDER OPTIONS */
-                  <div className="space-y-2">
-                    {!isConverted ? (
-                      <div className="grid grid-cols-2 gap-2">
-                        <a
-                          href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-                            getWebinarInviteWhatsApp(currentLead.fullName)
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={() => updateLeadStage(currentLead.id, 'Demo Session Scheduled')}
-                          className="p-2 border border-[#E6E6E3] hover:bg-[#F3F4F6] rounded-[6px] text-left block"
-                        >
-                          <div className="font-semibold text-[#3B4BDB]">1. Webinar Pass</div>
-                          <div className="text-[10px] text-[#6B6B66]">Send free masterclass link</div>
-                        </a>
-
-                        <a
-                          href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-                            getWorkshopDirectSaleWhatsApp(currentLead.fullName)
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-2 bg-[#DDF4E4] hover:bg-[#DDF4E4]/80 text-[#17673A] rounded-[6px] text-left block font-medium"
-                        >
-                          <div className="font-semibold">2. Sell on Call</div>
-                          <div className="text-[10px]">Send ₹6,999 checkout link</div>
-                        </a>
-
-                        <a
-                          href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-                            getWebinarNoShowReplayWhatsApp(currentLead.fullName)
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-2 border border-[#E6E6E3] hover:bg-[#F3F4F6] rounded-[6px] text-left block col-span-2"
-                        >
-                          <div className="font-semibold text-[#8A4B00]">3. No-Show Replay (2nd Chance)</div>
-                          <div className="text-[10px] text-[#6B6B66]">Send replay access + upcoming pass</div>
-                        </a>
-                      </div>
-                    ) : (
-                      /* Converted -> Upsell */
-                      <div className="p-2.5 bg-[#DDF4E4] border border-[#17673A]/20 rounded-[6px] space-y-1.5">
-                        <div className="font-semibold text-[#17673A] flex items-center justify-between">
-                          <span>AI Builder Enrolled ✅</span>
-                          <span>₹6,999</span>
-                        </div>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={handleOpenAiPmUpsell}
-                          className="w-full bg-[#17673A] hover:bg-[#13532e] text-xs h-8"
-                        >
-                          Trigger AI-PM Upsell Opportunity
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  /* AI-PM 4 ATTEMPTS */
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between p-2 border border-[#E6E6E3] rounded-[6px] bg-white">
-                      <div>
-                        <div className="font-semibold text-[#1F1F1D]">Attempt 1: Sell on Call</div>
-                        <div className="text-[10px] text-[#6B6B66]">₹49,999 (No-cost EMI ₹8,333/mo)</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleSendPayment}
-                        className="px-2 py-1 bg-[#EEF0FD] text-[#3B4BDB] font-semibold rounded text-[11px]"
-                      >
-                        Send ₹49k Link
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between p-2 border border-[#E6E6E3] rounded-[6px] bg-white">
-                      <div>
-                        <div className="font-semibold text-[#1F1F1D]">Attempt 2: 1-on-1 with Maaz</div>
-                        <div className="text-[10px] text-[#6B6B66]">15-min strategy session</div>
-                      </div>
+                  {!isConverted ? (
+                    <div className="grid grid-cols-2 gap-2">
                       <a
                         href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-                          getMentorMeetingWithMaazWhatsApp(currentLead.fullName)
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => updateLeadStage(currentLead.id, 'Mentor Session Scheduled')}
-                        className="px-2 py-1 bg-[#EFE6FF] text-[#5B2BA8] font-semibold rounded text-[11px]"
-                      >
-                        Book Maaz
-                      </a>
-                    </div>
-
-                    <div className="flex items-center justify-between p-2 border border-[#E6E6E3] rounded-[6px] bg-white">
-                      <div>
-                        <div className="font-semibold text-[#1F1F1D]">Attempt 3: Zoom Masterclass</div>
-                        <div className="text-[10px] text-[#6B6B66]">90-min curriculum walkthrough</div>
-                      </div>
-                      <a
-                        href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-                          getWebinarInviteWhatsApp(
-                            currentLead.fullName,
-                            'Upcoming Saturday • 8:00 PM IST',
-                            'https://zoom.us/j/aiv-90min-masterclass'
-                          )
+                          getWebinarInviteWhatsApp(currentLead.fullName)
                         )}`}
                         target="_blank"
                         rel="noreferrer"
                         onClick={() => updateLeadStage(currentLead.id, 'Demo Session Scheduled')}
-                        className="px-2 py-1 bg-[#FFF0D6] text-[#8A4B00] font-semibold rounded text-[11px]"
+                        className="p-2 border border-[#E6E6E3] hover:bg-[#F3F4F6] rounded-[6px] text-left block"
                       >
-                        Zoom Pass
+                        <div className="font-semibold text-[#3B4BDB]">1. Webinar Pass</div>
+                        <div className="text-[10px] text-[#6B6B66]">Send free masterclass link</div>
                       </a>
-                    </div>
 
-                    <div className="flex items-center justify-between p-2 border border-[#E6E6E3] rounded-[6px] bg-white">
-                      <div>
-                        <div className="font-semibold text-[#1F1F1D]">Attempt 4: Offer AI Builder</div>
-                        <div className="text-[10px] text-[#6B6B66]">₹6,999 weekend sprint with 100% credit</div>
-                      </div>
                       <a
                         href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-                          getAiPmFallbackToBuilderWhatsApp(currentLead.fullName)
+                          getWorkshopDirectSaleWhatsApp(currentLead.fullName)
                         )}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="px-2 py-1 bg-[#DDF4E4] text-[#17673A] font-semibold rounded text-[11px]"
+                        className="p-2 bg-[#DDF4E4] hover:bg-[#DDF4E4]/80 text-[#17673A] rounded-[6px] text-left block font-medium"
                       >
-                        Offer ₹6,999
+                        <div className="font-semibold">2. Sell on Call</div>
+                        <div className="text-[10px]">Send ₹6,999 checkout link</div>
+                      </a>
+
+                      <a
+                        href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
+                          getWebinarNoShowReplayWhatsApp(currentLead.fullName)
+                        )}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="p-2 border border-[#E6E6E3] hover:bg-[#F3F4F6] rounded-[6px] text-left block col-span-2"
+                      >
+                        <div className="font-semibold text-[#8A4B00]">3. No-Show Replay (2nd Chance)</div>
+                        <div className="text-[10px] text-[#6B6B66]">Send replay access + upcoming pass</div>
                       </a>
                     </div>
+                  ) : (
+                    <div className="p-2.5 bg-[#DDF4E4] border border-[#17673A]/20 rounded-[6px] space-y-1.5">
+                      <div className="font-semibold text-[#17673A] flex items-center justify-between">
+                        <span>AI Builder Enrolled ✅</span>
+                        <span>₹6,999</span>
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={handleOpenAiPmUpsell}
+                        className="w-full bg-[#17673A] hover:bg-[#13532e] text-xs h-8"
+                      >
+                        Trigger AI-PM Upsell Opportunity
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Step 2C: Custom Call Qualification Q&A (when questions exist) */}
+              {((questionBank || []).filter(q => q.programScope === 'All' || q.programScope === (isAiBuilder ? 'AI Builder' : 'AI-PM'))).length > 0 && (
+                <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-1.5">
+                    <span className="font-semibold text-[#1F1F1D]">Call Qualification Fields</span>
+                    {qualSaved ? (
+                      <span className="text-[11px] font-medium text-[#17673A]">Saved ✓</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleSaveQualificationAnswers}
+                        className="text-[11px] font-semibold text-[#3B4BDB] hover:underline cursor-pointer"
+                      >
+                        Save Answers
+                      </button>
+                    )}
                   </div>
-                )}
+                  <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                    {questionBank
+                      .filter(q => q.programScope === 'All' || q.programScope === (isAiBuilder ? 'AI Builder' : 'AI-PM'))
+                      .map((q) => {
+                        const k = q.customFieldKey || q.questionKey;
+                        const val = qualAnswers[k];
+                        const isReq = q.requiredBeforePaymentLink || q.requiredBeforePayment;
+                        return (
+                          <div key={q.id} className="space-y-1">
+                            <label className="text-[10px] font-medium text-[#6B6B66] block">
+                              {q.questionText} {isReq && <span className="text-[#B42318]">*</span>}
+                            </label>
+                            {q.options && q.options.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {q.options.map((opt) => {
+                                  const isSelected = val === opt;
+                                  return (
+                                    <button
+                                      key={opt}
+                                      type="button"
+                                      onClick={() =>
+                                        setQualAnswers((prev) => ({ ...prev, [k]: opt }))
+                                      }
+                                      className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors border ${
+                                        isSelected
+                                          ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB]'
+                                          : 'bg-white border-[#E6E6E3] text-[#1F1F1D] hover:bg-[#F3F4F6]'
+                                      }`}
+                                    >
+                                      {opt}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <input
+                                type="text"
+                                value={val || ''}
+                                onChange={(e) =>
+                                  setQualAnswers((prev) => ({ ...prev, [k]: e.target.value }))
+                                }
+                                placeholder="Type answer..."
+                                className="w-full h-7 px-2 bg-white border border-[#E6E6E3] rounded-[4px] text-[11px] outline-none"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              {/* Queue Footer Controls */}
+              <div className="border border-[#E6E6E3] rounded-[8px] p-3 bg-white text-xs flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setIsLostModalOpen(true)}
+                  className="text-xs text-[#8E2424] hover:underline font-medium cursor-pointer"
+                >
+                  Mark Lost / Disqualified…
+                </button>
+
+                <Button type="button" variant="primary" size="md" onClick={handleNextLead}>
+                  <span>Next Lead (N)</span>
+                  <ArrowRight className="w-4 h-4 ml-1.5" />
+                </Button>
               </div>
-
-              {/* POST-CALL LOGGING FORM */}
-              <form onSubmit={handleSaveAndAdvance} className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-3">
-                <div className="font-semibold text-[#1F1F1D] border-b border-[#E6E6E3] pb-1.5">
-                  Post-Call Mandatory Logging
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] font-medium text-[#6B6B66] block mb-1">
-                      Call Outcome *
-                    </label>
-                    <select
-                      value={outcome}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setOutcome(val);
-                        if (val === 'Not interested') {
-                          setIsLostModalOpen(true);
-                        }
-                      }}
-                      className="w-full h-8 px-2 bg-white border border-[#E6E6E3] rounded-[6px] text-xs outline-none"
-                    >
-                      <option value="Connected">Connected</option>
-                      <option value="Interested">Interested</option>
-                      <option value="Call later">Call later / Callback</option>
-                      <option value="No answer">No answer</option>
-                      <option value="Busy">Busy</option>
-                      <option value="Invalid number">Invalid number</option>
-                      <option value="Not interested">Not interested (Lost)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-medium text-[#6B6B66] block mb-1">
-                      Next Action *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={mandatoryAction}
-                      onChange={(e) => setMandatoryAction(e.target.value)}
-                      placeholder="e.g. Follow-up on payment"
-                      className="w-full h-8 px-2 bg-white border border-[#E6E6E3] rounded-[6px] text-xs outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-medium text-[#6B6B66] block mb-1">
-                    Call Notes *
-                  </label>
-                  <textarea
-                    required
-                    rows={2}
-                    value={callNotes}
-                    onChange={(e) => setCallNotes(e.target.value)}
-                    placeholder="Discussion points, objections raised, candidate readiness..."
-                    className="w-full p-2 bg-white border border-[#E6E6E3] rounded-[6px] text-xs resize-none outline-none focus:border-[#3B4BDB]"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-medium text-[#6B6B66] block mb-1">
-                    Next Action Due Date & Time *
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={mandatoryDueDate.replace(' ', 'T').slice(0, 16)}
-                    onChange={(e) => setMandatoryDueDate(e.target.value.replace('T', ' '))}
-                    className="w-full h-8 px-2 bg-white border border-[#E6E6E3] rounded-[6px] text-xs outline-none"
-                  />
-                </div>
-
-                {/* Step 2C: Qualification Questions */}
-                {((questionBank || []).filter(q => q.programScope === 'All' || q.programScope === (isAiBuilder ? 'AI Builder' : 'AI-PM'))).length > 0 && (
-                  <div className="pt-2.5 border-t border-[#E6E6E3] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-[#1F1F1D]">Call Qualification</span>
-                      <span className="text-[10px] text-[#6B6B66]">Updates custom fields & scoring</span>
-                    </div>
-                    <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
-                      {questionBank
-                        .filter(q => q.programScope === 'All' || q.programScope === (isAiBuilder ? 'AI Builder' : 'AI-PM'))
-                        .map((q) => {
-                          const k = q.customFieldKey || q.questionKey;
-                          const val = qualAnswers[k];
-                          const isReq = q.requiredBeforePaymentLink || q.requiredBeforePayment;
-                          return (
-                            <div key={q.id} className="space-y-1">
-                              <label className="text-[10px] font-medium text-[#6B6B66] block">
-                                {q.questionText} {isReq && <span className="text-[#B42318]">*</span>}
-                              </label>
-                              {q.options && q.options.length > 0 ? (
-                                <div className="flex flex-wrap gap-1">
-                                  {q.options.map((opt) => {
-                                    const isSelected = val === opt;
-                                    return (
-                                      <button
-                                        key={opt}
-                                        type="button"
-                                        onClick={() =>
-                                          setQualAnswers((prev) => ({ ...prev, [k]: opt }))
-                                        }
-                                        className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors border ${
-                                          isSelected
-                                            ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB]'
-                                            : 'bg-white border-[#E6E6E3] text-[#1F1F1D] hover:bg-[#F3F4F6]'
-                                        }`}
-                                      >
-                                        {opt}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              ) : (
-                                <input
-                                  type="text"
-                                  value={val || ''}
-                                  onChange={(e) =>
-                                    setQualAnswers((prev) => ({ ...prev, [k]: e.target.value }))
-                                  }
-                                  placeholder="Type answer..."
-                                  className="w-full h-7 px-2 bg-white border border-[#E6E6E3] rounded-[4px] text-[11px] outline-none"
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="pt-2 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setIsLostModalOpen(true)}
-                    className="text-xs text-[#8E2424] hover:underline font-medium"
-                  >
-                    Mark Lost…
-                  </button>
-
-                  <Button type="submit" variant="primary" size="md">
-                    <span>Save & Next Lead (N)</span>
-                    <ArrowRight className="w-4 h-4 ml-1.5" />
-                  </Button>
-                </div>
-              </form>
             </div>
           </div>
         </div>

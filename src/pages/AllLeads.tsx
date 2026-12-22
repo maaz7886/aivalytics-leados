@@ -8,7 +8,7 @@ import { KanbanView } from '../components/ui/KanbanView';
 import { CalendarView } from '../components/ui/CalendarView';
 import { SidePanel } from '../components/ui/SidePanel';
 import { LeadPanel } from '../components/LeadPanel';
-import { LostReasonModal } from '../components/LostReasonModal';
+import { ExitReasonModal, type ExitMode } from '../components/LostReasonModal';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { Button } from '../components/ui/Button';
 import {
@@ -21,14 +21,16 @@ import {
   Search,
   X,
   Check,
-  Download
+  Download,
+  FileText
 } from 'lucide-react';
+import { downloadCsv, downloadPdfReport, downloadXlsx } from '../utils/exportUtils';
+import { getJourneyStatus, getDaysInFunnel, isStuck } from '../utils/leadJourney';
 import {
   getUserViewPrefs,
   setUserViewPrefs
 } from '../utils/tableFormatters';
 import type { UserViewPreferences } from '../utils/tableFormatters';
-import { getJourneyStatus, isStuck } from '../utils/leadJourney';
 
 const VIEW_NAMES: Record<string, string> = {
   all: 'All leads',
@@ -62,6 +64,7 @@ export default function AllLeads() {
     updateLeadStage,
     bulkUpdateStage,
     updateLead,
+    recordJourneyEvent,
     addLead,
     currentUser,
     customFields
@@ -77,11 +80,6 @@ export default function AllLeads() {
 
   const isAdmin = currentUser?.role === 'Admin';
   const canManage = canManageLeads(currentUser);
-
-  // Rule: All leads and assignment are restricted to Admin and authorized lead manager (Yameen).
-  if (!canManage) {
-    return <Navigate to="/today" replace />;
-  }
 
   const currentUserId = currentUser?.id || 'default_user';
 
@@ -178,8 +176,9 @@ export default function AllLeads() {
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [bulkActionTarget, setBulkActionTarget] = useState<'stage' | 'assign' | 'temp' | null>(null);
 
-  // Lost Reason Modal State
+  // Lost / Exit Reason Modal State
   const [lostTargetLead, setLostTargetLead] = useState<Lead | null>(null);
+  const [exitModalMode, setExitModalMode] = useState<ExitMode>('Disqualified');
   const [isLostModalOpen, setIsLostModalOpen] = useState(false);
 
   // Add Lead Modal State
@@ -218,8 +217,14 @@ export default function AllLeads() {
         const isAssignedToMe = l.assignedSalesperson === (currentUser?.name || '');
         if (!due.startsWith(todayStr) || (!isAdmin && !isAssignedToMe)) return false;
       } else if (activeSavedView === 'overdue') {
-        const due = l.nextTask?.dueDateTime || l.nextFollowUp || '';
-        const isClosed = l.crmStage === 'Lost' || l.crmStage === 'Unqualified' || l.crmStage === 'Converted';
+        const due = l.nextTask?.dueDateTime || l.nextFollowUp || l.nextStepAt || '';
+        const isClosed =
+          l.crmStage === 'Lost' ||
+          l.crmStage === 'Unqualified' ||
+          l.crmStage === 'Converted' ||
+          l.crmStage === 'Nurture' ||
+          l.crmStage === 'Not Interested' ||
+          Boolean(l.exitedAt);
         if (isClosed || !due || new Date(due).getTime() >= now.getTime()) return false;
       } else if (activeSavedView === 'hot') {
         const temp = (l as any).temperature || (l as any).leadTemperature || 'Warm';
@@ -280,6 +285,11 @@ export default function AllLeads() {
       return true;
     });
   }, [leadsPool, activeSavedView, customFilters, debouncedSearch, currentUser, isAdmin]);
+
+  // Rule: All leads and assignment are restricted to Admin and authorized lead manager (Yameen).
+  if (!canManage) {
+    return <Navigate to="/today" replace />;
+  }
 
   // Lead Panel Navigation
   const handleOpenLead = (lead: Lead) => {
@@ -357,32 +367,112 @@ export default function AllLeads() {
     setBulkActionTarget(null);
   };
 
+  const getLeadsForExport = () =>
+    selectedLeadIds.length > 0
+      ? filteredLeads.filter((l) => selectedLeadIds.includes(l.id))
+      : filteredLeads;
+
   const handleExportCSV = () => {
     if (!isAdmin) return;
-    const leadsToExport = filteredLeads.filter((l) => selectedLeadIds.includes(l.id));
-    const rows = [
-      ['Name', 'Phone', 'Email', 'Program', 'Stage', 'Owner', 'City', 'Created'].join(','),
-      ...leadsToExport.map((l) =>
-        [
-          `"${l.fullName}"`,
-          `"${l.phone}"`,
-          `"${l.email}"`,
-          `"${l.programName}"`,
-          `"${l.crmStage}"`,
-          `"${l.assignedSalesperson}"`,
-          `"${l.city}"`,
-          `"${l.dateCaptured}"`
-        ].join(',')
-      )
-    ].join('\n');
+    const leadsToExport = getLeadsForExport();
+    if (leadsToExport.length === 0) return;
 
-    const blob = new Blob([rows], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `leads_export_${Date.now()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const headers = [
+      'Name',
+      'Phone',
+      'Email',
+      'Program',
+      'Journey Status',
+      'CRM Stage',
+      'Calls',
+      'WhatsApps',
+      'Follow-ups',
+      'Next Step',
+      'Next Step Due',
+      'Exit Reason',
+      'Owner',
+      'City',
+      'Days In Funnel',
+      'Created'
+    ];
+    const rows = leadsToExport.map((l) => [
+      l.fullName || '',
+      l.phone || '',
+      l.email || '',
+      l.programName || '',
+      getJourneyStatus(l).status,
+      l.crmStage || '',
+      l.numberOfCalls ?? 0,
+      l.journeyWhatsappCount ?? 0,
+      l.journeyFollowupCount ?? 0,
+      l.nextStep || l.nextTask?.notes || l.nextTask?.taskType || '',
+      l.nextStepAt || l.nextFollowUp || '',
+      l.exitReason || '',
+      l.assignedSalesperson || '',
+      l.city || '',
+      getDaysInFunnel(l),
+      l.dateCaptured || ''
+    ]);
+    downloadCsv(`leads_export_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
+
+  const handleExportXlsx = () => {
+    if (!isAdmin) return;
+    const leadsToExport = getLeadsForExport();
+    if (leadsToExport.length === 0) return;
+
+    downloadXlsx(
+      `leads_export_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      'Leads',
+      leadsToExport.map((l) => ({
+        Name: l.fullName || '',
+        Phone: l.phone || '',
+        Email: l.email || '',
+        Program: l.programName || '',
+        'Journey Status': getJourneyStatus(l).status,
+        'CRM Stage': l.crmStage || '',
+        Calls: l.numberOfCalls ?? 0,
+        WhatsApps: l.journeyWhatsappCount ?? 0,
+        'Follow-ups': l.journeyFollowupCount ?? 0,
+        'Next Step': l.nextStep || l.nextTask?.notes || l.nextTask?.taskType || '',
+        'Next Step Due': l.nextStepAt || l.nextFollowUp || '',
+        'Exit Reason': l.exitReason || '',
+        Owner: l.assignedSalesperson || '',
+        City: l.city || '',
+        'Days In Funnel': getDaysInFunnel(l),
+        Created: l.dateCaptured || ''
+      }))
+    );
+  };
+
+  const handleExportPDF = () => {
+    if (!isAdmin) return;
+    const leadsToExport = getLeadsForExport();
+    if (leadsToExport.length === 0) return;
+
+    const statusCounts: Record<string, number> = {};
+    leadsToExport.forEach((l) => {
+      const s = getJourneyStatus(l).status;
+      statusCounts[s] = (statusCounts[s] || 0) + 1;
+    });
+
+    downloadPdfReport(`leads_report_${new Date().toISOString().slice(0, 10)}.pdf`, {
+      title: 'AIValytics LeadOS - Leads Pipeline Report',
+      subtitle: `Total leads in export: ${leadsToExport.length}${selectedLeadIds.length > 0 ? ' (Selected subset)' : ' (Filtered view)'}`,
+      sections: [
+        {
+          heading: 'Funnel Status Breakdown',
+          lines: Object.entries(statusCounts).map(([status, count]) => `${status}: ${count}`)
+        },
+        {
+          heading: 'Lead Records',
+          lines: leadsToExport.slice(0, 120).map(
+            (l, i) =>
+              `${i + 1}. ${l.fullName} | ${l.phone || '-'} | Status: ${getJourneyStatus(l).status} | Calls: ${l.numberOfCalls ?? 0} | Next: ${l.nextStep || 'None'} | Owner: ${l.assignedSalesperson || 'Unassigned'}`
+          )
+        }
+      ]
+    });
   };
 
   // Add Lead
@@ -390,17 +480,28 @@ export default function AllLeads() {
     e.preventDefault();
     if (!newLeadName.trim() || !newLeadPhone.trim()) return;
 
+    const nowIso = new Date().toISOString();
+    const firstCallDueIso = new Date(Date.now() + 5 * 60_000).toISOString();
+
     addLead({
       id: `lead-manual-${Date.now()}`,
       fullName: newLeadName,
       phone: newLeadPhone,
       email: newLeadEmail,
-      programId: newLeadProgram.toLowerCase().includes('builder') ? 'ai-builder' : 'ai-pm',
+      programId: newLeadProgram.toLowerCase().includes('builder') ? 'workshop-3day' : 'ai-pm',
       programName: newLeadProgram,
       crmStage: 'New Lead',
       assignedSalesperson: newLeadAssignee || (canManage ? '' : currentUser?.name || ''),
       source: 'Direct Manual Entry',
-      dateCaptured: new Date().toISOString()
+      dateCaptured: nowIso,
+      journeyEnteredAt: nowIso,
+      nextStep: 'First call',
+      nextStepAt: firstCallDueIso,
+      nextStepType: 'Call',
+      nextFollowUp: firstCallDueIso.substring(0, 10),
+      numberOfCalls: 0,
+      whatsappCount: 0,
+      followUpCount: 0
     } as any);
 
     setNewLeadName('');
@@ -410,14 +511,28 @@ export default function AllLeads() {
     setIsAddLeadModalOpen(false);
   };
 
-  // Lost Reason Callback
-  const handleConfirmLostReason = (reason: string, notes?: string) => {
+  // Exit / Lost / Nurture Callback
+  const handleConfirmLostReason = (reason: string, notes?: string, revisitDate?: string) => {
     if (!lostTargetLead) return;
-    updateLead(lostTargetLead.id, {
-      crmStage: 'Lost',
-      objection: reason,
-      comments: (lostTargetLead.comments ? `${lostTargetLead.comments}\n` : '') + `[Lost Reason: ${reason}] ${notes || ''}`
-    });
+    const isNurture = exitModalMode === 'Nurture';
+    recordJourneyEvent(
+      lostTargetLead.id,
+      'journey_exited',
+      { exitType: exitModalMode, reason, notes, revisitDate },
+      {
+        crmStage: isNurture ? 'Nurture' : 'Unqualified',
+        exitReason: reason,
+        exitNote: notes || '',
+        exitedAt: new Date().toISOString(),
+        objection: reason,
+        ...(isNurture && revisitDate ? { nurtureRevisitAt: revisitDate } : {}),
+        nextStep: undefined,
+        nextStepAt: undefined,
+        nextStepType: undefined,
+        nextTask: undefined,
+        nextFollowUp: undefined
+      }
+    );
     setLostTargetLead(null);
     setIsLostModalOpen(false);
   };
@@ -544,6 +659,38 @@ export default function AllLeads() {
               className="w-44 h-8 pl-8 pr-2.5 bg-[#F7F7F5] border border-[#E6E6E3] focus:border-[#3B4BDB] rounded-[6px] text-xs text-[#1F1F1D] outline-none"
             />
           </div>
+
+          {isAdmin && (
+            <div className="hidden xl:flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                title="Export visible leads to CSV"
+                className="h-8 px-2 text-xs font-medium rounded-[6px] border border-[#E6E6E3] text-[#1F1F1D] hover:bg-[#F7F7F5] flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportXlsx}
+                title="Export visible leads to Excel (.xlsx)"
+                className="h-8 px-2 text-xs font-medium rounded-[6px] border border-[#E6E6E3] text-[#1F1F1D] hover:bg-[#F7F7F5] flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>XLSX</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPDF}
+                title="Export visible leads report as PDF"
+                className="h-8 px-2 text-xs font-medium rounded-[6px] border border-[#E6E6E3] text-[#1F1F1D] hover:bg-[#F7F7F5] flex items-center gap-1"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+            </div>
+          )}
 
           <Button variant="primary" size="sm" onClick={() => setIsAddLeadModalOpen(true)}>
             <Plus className="w-3.5 h-3.5 mr-1" />
@@ -833,8 +980,9 @@ export default function AllLeads() {
             onUpdateStage={(id, stage) => updateLeadStage(id, stage)}
             onUpdateOwner={(id, owner) => assignLead(id, owner)}
             onUpdateTemperature={(id, temp) => updateLead(id, { temperature: temp } as any)}
-            onRequestLostReason={(lead) => {
+            onRequestLostReason={(lead, mode) => {
               setLostTargetLead(lead);
+              setExitModalMode(mode || 'Disqualified');
               setIsLostModalOpen(true);
             }}
             visibleColumns={viewPrefs.visibleColumns}
@@ -889,8 +1037,9 @@ export default function AllLeads() {
                 leads={filteredLeads}
                 onOpenLead={handleOpenLead}
                 onUpdateStage={(id, stage) => updateLeadStage(id, stage)}
-                onRequestLostReason={(lead) => {
+                onRequestLostReason={(lead, mode) => {
                   setLostTargetLead(lead);
+                  setExitModalMode(mode || 'Disqualified');
                   setIsLostModalOpen(true);
                 }}
                 isAdmin={canManage}
@@ -994,16 +1143,34 @@ export default function AllLeads() {
             )}
           </div>
 
-          {/* Export CSV (Admin only) */}
+          {/* Export CSV / XLSX / PDF (Admin only) */}
           {isAdmin && (
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              className="hover:text-white/80 font-medium flex items-center gap-1"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                className="hover:text-white/80 font-medium flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportXlsx}
+                className="hover:text-white/80 font-medium flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>XLSX</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPDF}
+                className="hover:text-white/80 font-medium flex items-center gap-1"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+            </div>
           )}
 
           {/* Deselect All */}
@@ -1032,9 +1199,10 @@ export default function AllLeads() {
         />
       </SidePanel>
 
-      {/* LOST REASON MODAL */}
-      <LostReasonModal
+      {/* EXIT / LOST / NURTURE REASON MODAL */}
+      <ExitReasonModal
         isOpen={isLostModalOpen}
+        mode={exitModalMode}
         leadName={lostTargetLead?.fullName}
         onClose={() => {
           setIsLostModalOpen(false);

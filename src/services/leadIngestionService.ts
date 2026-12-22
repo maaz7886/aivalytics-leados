@@ -51,6 +51,113 @@ export function humanizeQuestionLabel(key: string): string {
   return cleaned;
 }
 
+export interface DetectedColumnTarget {
+  targetType: 'core' | 'custom' | 'answer' | 'ignore';
+  targetKey: string;
+  customFieldId?: string;
+}
+
+/**
+ * Shared header auto-detector for CSV, Excel (.xlsx/.xls), Google Sheets, and clipboard paste.
+ * Accepts arbitrary delimiter/case/underscore variants and maps custom fields or Q&A fallback cleanly.
+ */
+export function detectColumnMappingTarget(
+  colHeader: string,
+  customFields: CustomField[] = []
+): DetectedColumnTarget {
+  const rawLower = String(colHeader || '').toLowerCase().trim();
+  const norm = rawLower
+    .replace(/[_\-\s]+/g, ' ')
+    .replace(/[?:*().]/g, '')
+    .trim();
+
+  if (
+    ['full name', 'fullname', 'name', 'candidate', 'candidate name', 'student name', 'lead name', 'applicant name', 'your name'].includes(norm)
+  ) {
+    return { targetType: 'core', targetKey: 'fullName' };
+  }
+  if (['first name', 'firstname', 'given name', 'fname'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'firstName' };
+  }
+  if (['last name', 'lastname', 'surname', 'family name', 'lname'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'lastName' };
+  }
+  if (
+    [
+      'phone',
+      'phone number',
+      'phone no',
+      'mobile',
+      'mobile number',
+      'mobile no',
+      'contact',
+      'contact no',
+      'contact number',
+      'whatsapp',
+      'whatsapp number',
+      'whatsapp no',
+      'tel',
+      'cell'
+    ].includes(norm)
+  ) {
+    return { targetType: 'core', targetKey: 'phone' };
+  }
+  if (['email', 'email address', 'email id', 'e mail', 'mail', 'mail id', 'work email', 'personal email'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'email' };
+  }
+  if (['city', 'location', 'town', 'current city', 'hometown', 'residence'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'city' };
+  }
+  if (['program', 'program name', 'course', 'cohort', 'track', 'interested program', 'interested course'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'programName' };
+  }
+  if (
+    [
+      'current role',
+      'role',
+      'designation',
+      'current designation',
+      'job title',
+      'job role',
+      'occupation',
+      "what's your current role",
+      'whats your current role'
+    ].includes(norm)
+  ) {
+    return { targetType: 'core', targetKey: 'currentRole' };
+  }
+  if (
+    ['experience', 'years of experience', 'work experience', 'total experience', 'work exp', 'exp years', 'total exp', 'exp'].includes(norm)
+  ) {
+    return { targetType: 'core', targetKey: 'yearsOfExperience' };
+  }
+  if (['company', 'current company', 'company name', 'organization', 'organisation', 'employer'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'currentCompany' };
+  }
+  if (['industry', 'domain', 'sector'].includes(norm)) {
+    return { targetType: 'core', targetKey: 'industry' };
+  }
+
+  const matchedCustomField = customFields.find((cf) => {
+    const kNorm = cf.key.toLowerCase().replace(/[_\-\s]+/g, ' ').trim();
+    const lNorm = cf.label.toLowerCase().replace(/[_\-\s]+/g, ' ').trim();
+    return kNorm === norm || lNorm === norm || cf.key.toLowerCase() === rawLower;
+  });
+
+  if (matchedCustomField) {
+    return {
+      targetType: 'custom',
+      targetKey: matchedCustomField.key,
+      customFieldId: matchedCustomField.id
+    };
+  }
+
+  return {
+    targetType: 'answer',
+    targetKey: norm.replace(/\s+/g, '_') || rawLower
+  };
+}
+
 /**
  * Cleans and humanizes answer values:
  * "working_professional" -> "Working professional"
@@ -169,42 +276,24 @@ export function ingestLeadRows(
         }
       });
     } else {
-      // Auto-detect standard columns
+      // Auto-detect standard columns via shared mapper
       Object.entries(row).forEach(([colHeader, val]) => {
         if (val === undefined || val === null || val === '') return;
-        const normHeader = colHeader.toLowerCase().trim();
-
-        if (['full name', 'fullname', 'name', 'candidate', 'student name', 'lead name'].includes(normHeader)) {
-          extracted['fullName'] = String(val).trim();
-        } else if (['first name', 'firstname'].includes(normHeader)) {
-          extracted['firstName'] = String(val).trim();
-        } else if (['last name', 'lastname'].includes(normHeader)) {
-          extracted['lastName'] = String(val).trim();
-        } else if (['phone', 'phone number', 'mobile', 'mobile number', 'contact no', 'contact number', 'whatsapp', 'whatsapp number'].includes(normHeader)) {
-          extracted['phone'] = String(val).trim();
-        } else if (['email', 'email address', 'email id'].includes(normHeader)) {
-          extracted['email'] = String(val).trim().toLowerCase();
-        } else if (['city', 'location', 'town'].includes(normHeader)) {
-          extracted['city'] = String(val).trim();
-        } else if (['program', 'course', 'cohort', 'track'].includes(normHeader)) {
-          extracted['programName'] = String(val).trim();
-        } else if (['current role', 'role', 'designation', 'job title', "what's your current role?", "what's_your_current_role?"].includes(normHeader)) {
-          extracted['currentRole'] = String(val).trim();
-        } else if (['experience', 'years of experience', 'work experience', 'total experience'].includes(normHeader)) {
-          extracted['yearsOfExperience'] = val;
-        } else if (['company', 'current company', 'organization'].includes(normHeader)) {
-          extracted['currentCompany'] = String(val).trim();
-        } else {
-          // Check if matches an existing custom field key
-          const matchedCustomField = customFields.find(
-            (cf) => cf.key.toLowerCase() === normHeader || cf.label.toLowerCase() === normHeader
-          );
-          if (matchedCustomField) {
-            extracted[`custom:${matchedCustomField.key}`] = { value: val, fieldId: matchedCustomField.id };
-          } else {
-            // Keep as question and answer
-            unmappedQuestions[colHeader] = val;
-          }
+        const target = detectColumnMappingTarget(colHeader, customFields);
+        if (target.targetType === 'core') {
+          extracted[target.targetKey] =
+            target.targetKey === 'email'
+              ? String(val).trim().toLowerCase()
+              : target.targetKey === 'yearsOfExperience'
+              ? val
+              : String(val).trim();
+        } else if (target.targetType === 'custom') {
+          extracted[`custom:${target.targetKey}`] = {
+            value: val,
+            fieldId: target.customFieldId
+          };
+        } else if (target.targetType === 'answer') {
+          unmappedQuestions[colHeader] = val;
         }
       });
     }
@@ -416,6 +505,7 @@ export function ingestLeadRows(
       });
 
       const formattedPhone = formatIndianPhoneNumber(rawPhone);
+      const firstCallDueIso = new Date(Date.now() + 5 * 60_000).toISOString();
 
       const newLead: Lead = {
         id: newLeadId,
@@ -452,6 +542,17 @@ export function ingestLeadRows(
         assignedAt: assignedOwner !== 'Unassigned' ? nowStr : undefined,
         dateCaptured: nowDisplay,
         createdTime: nowDisplay,
+        journeyEnteredAt: nowStr,
+        nextStep: 'First call',
+        nextStepAt: firstCallDueIso,
+        nextStepType: 'Call',
+        nextFollowUp: firstCallDueIso.substring(0, 10),
+        numberOfCalls: 0,
+        journeyContactAttempts: 0,
+        journeyWhatsappCount: 0,
+        journeyFollowupCount: 0,
+        discountOffered: false,
+        enrollmentStatus: 'Not Enrolled',
         paymentStatus: 'Unpaid',
         paymentState: 'No payment request',
         submissionsCount: 1,
@@ -466,6 +567,8 @@ export function ingestLeadRows(
           completionStatus: 'Pending',
           notes: 'Initial outreach call for imported lead'
         },
+        activities: [],
+        callNotesHistory: [],
         timeline: [
           {
             id: `tl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -477,7 +580,7 @@ export function ingestLeadRows(
             createdAt: nowStr
           }
         ]
-      } as Lead;
+      } as unknown as Lead;
 
       // Auto temperature scoring rules
       const scoredTemp = evaluateScoringRules(newLead, scoringRules);

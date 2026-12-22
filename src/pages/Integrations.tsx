@@ -130,7 +130,7 @@ export default function Integrations() {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) {
-        showToast('Sign in with the LeadOS owner’s verified Supabase account to sync Meta leads.');
+        showToast('Sign in with an authorized LeadOS administrator account to sync Meta leads.');
         return;
       }
 
@@ -233,7 +233,7 @@ export default function Integrations() {
 
 const CONFIG = {
   ENDPOINT_URL: 'https://aivalytics-leados.vercel.app/api/integrations/sheet-leads',
-  API_KEY: PropertiesService.getScriptProperties().getProperty('LEADOS_SYNC_API_KEY') || 'aiv_sync_sec_9941a87b',
+  API_KEY: PropertiesService.getScriptProperties().getProperty('LEADOS_SYNC_API_KEY') || '<SET_IN_SCRIPT_PROPERTIES>',
   STATUS_COL_NAME: 'LeadOS Sync Status',
   TIMESTAMP_COL_NAME: 'LeadOS Synced At'
 };
@@ -539,7 +539,8 @@ function setupLeadOSSync() {
                 Supabase Public Anon Key
               </label>
               <input
-                type="text"
+                type="password"
+                autoComplete="off"
                 required
                 value={supabaseKey}
                 onChange={(e) => setSupabaseKey(e.target.value)}
@@ -630,7 +631,7 @@ function setupLeadOSSync() {
             <div className="font-medium text-[#1F1F1D]">Required Headers:</div>
             <div className="text-[11px] font-mono text-[#6B6B66]">
               Content-Type: application/json<br />
-              x-api-key: aiv_sync_sec_9941a87b
+              x-api-key: &lt;YOUR_LEADOS_SYNC_API_KEY_FROM_VERCEL_ENV&gt;
             </div>
           </div>
         </div>

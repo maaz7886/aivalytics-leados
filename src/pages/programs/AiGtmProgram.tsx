@@ -194,11 +194,11 @@ export default function AiGtmProgram() {
                     <button
                       onClick={() => {
                         setSelectedLeadId(lead.id);
-                        navigate('/ai');
+                        navigate(`/leads?lead=${encodeURIComponent(lead.id)}`);
                       }}
                       className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg cursor-pointer"
                     >
-                      View AI Intelligence
+                      Open Lead Journey
                     </button>
                     <button
                       onClick={() => {

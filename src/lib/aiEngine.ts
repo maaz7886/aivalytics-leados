@@ -22,10 +22,12 @@ export async function evaluateLeadWithGrok(
   },
   apiKey?: string
 ): Promise<AiEvaluationResult> {
+  const storedGroq = typeof localStorage !== 'undefined' ? localStorage.getItem('GROQ_API_KEY') : null;
+  const storedGrok = typeof localStorage !== 'undefined' ? localStorage.getItem('GROK_API_KEY') : null;
   const userKey =
     apiKey ||
-    localStorage.getItem('GROQ_API_KEY') ||
-    localStorage.getItem('GROK_API_KEY') ||
+    storedGroq ||
+    storedGrok ||
     (import.meta.env.VITE_GROQ_API_KEY as string) ||
     '';
 
@@ -74,9 +76,12 @@ export async function evaluateLeadWithGrok(
     }
   }
 
-  // Fallback high-performance AI profiling algorithm
-  const baseFit = Math.min(98, 75 + leadPayload.yearsOfExperience * 2);
-  const baseIntent = Math.floor(Math.random() * 20) + 72;
+  // Deterministic heuristic evaluation (no random scores)
+  const exp = Number(leadPayload.yearsOfExperience) || 0;
+  const baseFit = Math.min(98, Math.max(55, 70 + exp * 2));
+  const goalBonus = /ai|pm|product|lead|transition/i.test(leadPayload.primaryGoal || '') ? 8 : 2;
+  const roleBonus = /pm|product|manager|lead|founder|architect/i.test(leadPayload.currentRole || '') ? 6 : 2;
+  const baseIntent = Math.min(96, 72 + goalBonus + roleBonus + (exp >= 3 ? 4 : 0));
 
   return {
     fitScore: baseFit,

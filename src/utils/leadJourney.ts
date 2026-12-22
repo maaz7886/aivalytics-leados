@@ -186,7 +186,9 @@ export function getJourneyStageNumber(lead: Lead): 1 | 2 | 3 | 4 | 5 {
   if (status === 'Qualified') return 2;
   if (status === 'Pitched') return 3;
   if (status === 'Follow-up') {
-    if (attemptCount >= JOURNEY_LIMITS.MAX_FOLLOWUPS || days >= 7) return 5;
+    if (Boolean(lead.closeFileReply) || (attemptCount >= JOURNEY_LIMITS.MAX_FOLLOWUPS && days >= 7)) {
+      return 5;
+    }
     return 4;
   }
   return 5;

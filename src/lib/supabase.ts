@@ -369,6 +369,12 @@ export async function insertBulkLeadsToSupabase(leads: Lead[]): Promise<boolean>
       const chunk = mapped.slice(i, i + BATCH_SIZE);
       const { error } = await supabase.from('leads').upsert(chunk);
       if (error) {
+        if (error.code === 'PGRST204') {
+          const { error: retryErr } = await supabase
+            .from('leads')
+            .upsert(chunk.map(stripJourneyColumns));
+          if (!retryErr) continue;
+        }
         console.warn('Supabase Bulk Insert Chunk Error:', error);
         return false;
       }
@@ -570,7 +576,7 @@ export async function insertTimelineEventToDb(event: {
   performedByName: string;
   details?: Record<string, any>;
 }): Promise<boolean> {
-  if (!isSupabaseConfigured) return false;
+  if (!isSupabaseConfigured || !event?.leadId) return false;
   try {
     const payload = {
       id: event.id || `evt-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -583,14 +589,17 @@ export async function insertTimelineEventToDb(event: {
     };
     const { error } = await supabase.from('lead_timeline').insert(payload);
     if (error) {
-      // Table may not exist yet or fallback to lead_activities
+      const fallbackDesc =
+        event.details?.description ||
+        event.details?.title ||
+        `${payload.performed_by_name}: ${event.eventType}`;
       await supabase.from('lead_activities').insert({
         id: payload.id,
         lead_id: payload.lead_id,
         activity_type: payload.event_type,
-        description: `${payload.performed_by_name}: ${event.eventType}`,
-        metadata: payload.details
-      }).catch(() => {});
+        description: fallbackDesc,
+        metadata: { ...payload.details, performedByName: payload.performed_by_name }
+      });
     }
     return true;
   } catch {
@@ -600,14 +609,31 @@ export async function insertTimelineEventToDb(event: {
 
 // 10. Fetch Timeline Events for a Lead
 export async function fetchTimelineForLead(leadId: string) {
-  if (!isSupabaseConfigured) return [];
+  if (!isSupabaseConfigured || !leadId) return [];
+  const normalizeRows = (rows: any[]) =>
+    rows.map((r: any) => {
+      const evType = String(r.event_type || r.activity_type || r.eventType || 'note_added');
+      const details = r.details || r.metadata || {};
+      return {
+        id: r.id,
+        leadId: r.lead_id || r.leadId || leadId,
+        eventType: evType,
+        title: details?.title || r.title || evType.replace(/_/g, ' '),
+        description: details?.description || r.description || '',
+        performedBy: r.performed_by || r.performedBy || 'System',
+        performedByName: r.performed_by_name || r.performedByName || details?.performedByName || 'System',
+        details,
+        createdAt: r.created_at || r.createdAt || new Date().toISOString()
+      };
+    });
+
   try {
     const { data, error } = await supabase
       .from('lead_timeline')
       .select('*')
       .eq('lead_id', leadId)
       .order('created_at', { ascending: false });
-    if (!error && data) return data;
+    if (!error && data) return normalizeRows(data);
 
     // Fallback to lead_activities if lead_timeline is not yet populated
     const fallback = await supabase
@@ -615,7 +641,7 @@ export async function fetchTimelineForLead(leadId: string) {
       .select('*')
       .eq('lead_id', leadId)
       .order('created_at', { ascending: false });
-    return fallback.data || [];
+    return normalizeRows(fallback.data || []);
   } catch {
     return [];
   }
