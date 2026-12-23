@@ -4,14 +4,15 @@
  * =========================================================================
  *
  * Features:
- * - Requires explicit LEADOS_SHEET_TAB_IDS in Script Properties (no guessing tabs)
- * - Read-only previewLeadOSSync() to inspect tabs & queued rows safely
- * - Dynamic column detection (handles Meta Lead Ads output automatically)
+ * - Requires explicit LEADOS_SHEET_TAB_IDS in Script Properties for syncing
+ * - Read-only previewLeadOSSync() works even without LEADOS_SHEET_TAB_IDS
  * - LockService to prevent overlapping sync executions
  * - Skips "Synced", "Duplicate - in review", and "Needs attention:" rows
  * - Exponential + 6h backoff (1m, 5m, 15m, 60m, then every 6h for 3 days)
- * - Whole-request non-200 failures never count against individual rows
- * - Longest-waiting retry rows are prioritized fairly after new rows
+ * - Batch failures fall back to single-row sends in the same run
+ * - Stops after 3 consecutive single-row failures with no success (outage mode),
+ *   saving a per-tab cursor so the next run rotates past those rows
+ * - Respects Apps Script 6-minute run limit and daily UrlFetch quota
  */
 
 var DEFAULT_API_URL = 'https://aivalytics-leados.vercel.app/api/integrations/sheet-leads';
@@ -24,6 +25,9 @@ var RETRY_DELAYS_MINUTES = [
   360, 360, 360, 360
 ];
 var MAX_RETRY_ATTEMPTS = RETRY_DELAYS_MINUTES.length;
+var BATCH_LIMIT = 30;
+var MAX_FETCHES_PER_RUN = 35;
+var MAX_RUN_DURATION_MS = 240000; // 4 minutes (safely under 6-minute Apps Script limit)
 
 function getLeadOSApiKey_(props) {
   return (
@@ -31,6 +35,10 @@ function getLeadOSApiKey_(props) {
     props.getProperty('LEADOS_SYNC_API_KEY') ||
     ''
   ).trim();
+}
+
+function getCursorKey_(sheetId) {
+  return 'LEADOS_CURSOR_' + String(sheetId);
 }
 
 function getConfiguredTabs_(spreadsheet, props) {
@@ -94,7 +102,6 @@ function parseRetryState_(statusText) {
     };
   }
 
-  // Legacy "Error: ..." or "Error [n/5]: ..." format
   var legacy = text.match(/^Error(?:\s*\[\d+\/\d+\])?:\s*(.*)$/);
   if (legacy) {
     return {
@@ -114,7 +121,21 @@ function formatRetryStatus_(attempt, nowIso, reason) {
   return 'Error [' + attempt + '/' + MAX_RETRY_ATTEMPTS + ' @ ' + nowIso + ']: ' + (reason || 'Failed');
 }
 
-function collectTabCandidates_(sheet, nowMs, createMissingStatusCols) {
+function rotateByCursor_(candidates, cursorRow) {
+  if (!cursorRow || cursorRow <= 1 || candidates.length <= 1) return candidates;
+  var head = [];
+  var tail = [];
+  for (var i = 0; i < candidates.length; i++) {
+    if (candidates[i].rowNumber >= cursorRow) {
+      head.push(candidates[i]);
+    } else {
+      tail.push(candidates[i]);
+    }
+  }
+  return head.concat(tail);
+}
+
+function collectTabCandidates_(sheet, nowMs, createMissingStatusCols, cursorRow) {
   var data = sheet.getDataRange().getValues();
   if (data.length < 2) {
     return { newCandidates: [], retryCandidates: [], statusColIdx: -1, syncedAtColIdx: -1, headers: [] };
@@ -184,7 +205,7 @@ function collectTabCandidates_(sheet, nowMs, createMissingStatusCols) {
       var delayIdx = Math.min(Math.max(retryState.attempt - 1, 0), RETRY_DELAYS_MINUTES.length - 1);
       var waitMs = RETRY_DELAYS_MINUTES[delayIdx] * 60 * 1000;
       if (retryState.lastAttemptMs > 0 && nowMs - retryState.lastAttemptMs < waitMs) {
-        continue; // still in backoff wait window
+        continue;
       }
     }
 
@@ -248,7 +269,7 @@ function collectTabCandidates_(sheet, nowMs, createMissingStatusCols) {
     }
   }
 
-  // Retry rows that have waited longest first so the same rows are not picked every run
+  newCandidates = rotateByCursor_(newCandidates, cursorRow);
   retryCandidates.sort(function (a, b) {
     if (a.lastAttemptMs !== b.lastAttemptMs) return a.lastAttemptMs - b.lastAttemptMs;
     return a.rowNumber - b.rowNumber;
@@ -263,10 +284,62 @@ function collectTabCandidates_(sheet, nowMs, createMissingStatusCols) {
   };
 }
 
-/**
- * 1. Initial Setup: Run this ONCE to store credentials in Script Properties
- * and create the 1-minute automated time-driven trigger.
- */
+function postLeadPayload_(apiUrl, apiKey, payloads, fetchBudget) {
+  if (fetchBudget.count >= MAX_FETCHES_PER_RUN) {
+    return { ok: false, budgetExceeded: true, error: 'Per-run fetch limit reached' };
+  }
+  fetchBudget.count += 1;
+
+  try {
+    var response = UrlFetchApp.fetch(apiUrl, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-api-key': apiKey },
+      payload: JSON.stringify(payloads),
+      muteHttpExceptions: true
+    });
+    var code = response.getResponseCode();
+    var text = response.getContentText();
+    if (code !== 200) {
+      return { ok: false, code: code, error: 'HTTP ' + code };
+    }
+    try {
+      var json = JSON.parse(text);
+      return { ok: true, code: 200, json: json };
+    } catch (parseErr) {
+      return { ok: false, code: 200, error: 'Invalid JSON response: ' + parseErr.message };
+    }
+  } catch (err) {
+    return { ok: false, code: 0, error: err && err.message ? err.message : 'Network fetch error' };
+  }
+}
+
+function applyRowResult_(sheet, statusColIdx, syncedAtColIdx, cand, resObj, nowFormatted, nowIso) {
+  var sheetRow = cand.rowNumber;
+  var nextAttempt = (cand.priorAttempt || 0) + 1;
+
+  if (resObj && resObj.status === 'Synced') {
+    sheet.getRange(sheetRow, statusColIdx + 1).setValue('Synced');
+    sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
+    return true;
+  }
+  if (resObj && resObj.status === 'DuplicateReview') {
+    sheet.getRange(sheetRow, statusColIdx + 1).setValue('Duplicate - in review');
+    sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
+    return true;
+  }
+  if (resObj && resObj.status === 'Error') {
+    sheet.getRange(sheetRow, statusColIdx + 1).setValue(
+      formatRetryStatus_(nextAttempt, nowIso, resObj.error || 'Failed')
+    );
+    return false;
+  }
+  sheet.getRange(sheetRow, statusColIdx + 1).setValue(
+    formatRetryStatus_(nextAttempt, nowIso, 'No row acknowledgement from LeadOS')
+  );
+  return false;
+}
+
 function setupLeadOSSync() {
   var props = PropertiesService.getScriptProperties();
 
@@ -294,9 +367,6 @@ function setupLeadOSSync() {
   Logger.log('✓ API Endpoint: ' + props.getProperty('LEADOS_API_URL'));
 }
 
-/**
- * 2. Helper to set custom API credentials in Script Properties if needed
- */
 function configureCredentials(apiUrl, apiKey, tabIds) {
   var props = PropertiesService.getScriptProperties();
   if (apiUrl) props.setProperty('LEADOS_API_URL', apiUrl);
@@ -306,25 +376,32 @@ function configureCredentials(apiUrl, apiKey, tabIds) {
 }
 
 /**
- * 2b. Read-only Preview: Logs each tab's name, ID, and number of rows that would be sent,
- * without sending anything or modifying the sheet.
+ * Read-only preview:
+ * - When LEADOS_SHEET_TAB_IDS is set, previews those configured tabs.
+ * - When LEADOS_SHEET_TAB_IDS is empty, lists every tab's name and ID and sends/changes nothing.
  */
 function previewLeadOSSync() {
   var props = PropertiesService.getScriptProperties();
   var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  var sheets = getConfiguredTabs_(spreadsheet, props);
+  var rawTabIds = (props.getProperty('LEADOS_SHEET_TAB_IDS') || '').trim();
+  var sheets = rawTabIds ? getConfiguredTabs_(spreadsheet, props) : spreadsheet.getSheets();
   var nowMs = Date.now();
   var summary = [];
 
+  if (!rawTabIds) {
+    Logger.log('[Preview] LEADOS_SHEET_TAB_IDS is empty. Listing all tabs in spreadsheet (read-only):');
+  }
+
   sheets.forEach(function (sheet) {
-    var collected = collectTabCandidates_(sheet, nowMs, false);
+    var cursorRow = parseInt(props.getProperty(getCursorKey_(sheet.getSheetId())) || '0', 10) || 0;
+    var collected = collectTabCandidates_(sheet, nowMs, false, cursorRow);
     var totalReady = collected.newCandidates.length + collected.retryCandidates.length;
     var info = {
       name: sheet.getName(),
       id: String(sheet.getSheetId()),
       newRows: collected.newCandidates.length,
       readyRetryRows: collected.retryCandidates.length,
-      wouldSendNow: Math.min(30, totalReady)
+      wouldSendNow: Math.min(BATCH_LIMIT, totalReady)
     };
     summary.push(info);
     Logger.log(
@@ -337,9 +414,6 @@ function previewLeadOSSync() {
   return summary;
 }
 
-/**
- * 2c. Optional Diagnostic: Run manually to verify API reachability & API key config.
- */
 function testLeadOSConnection() {
   var props = PropertiesService.getScriptProperties();
   var apiUrl = props.getProperty('LEADOS_API_URL') || DEFAULT_API_URL;
@@ -360,9 +434,6 @@ function testLeadOSConnection() {
   Logger.log('Auth POST probe HTTP ' + authRes.getResponseCode() + ' (400 = API key accepted; 401 = invalid key): ' + authRes.getContentText());
 }
 
-/**
- * 3. Main Sync Function: Executed every 1 minute by the time trigger
- */
 function syncLeadsToLeadOS() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) {
@@ -378,103 +449,153 @@ function syncLeadsToLeadOS() {
 
     var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     var sheets = getConfiguredTabs_(spreadsheet, props);
+    var runStartMs = Date.now();
+    var fetchBudget = { count: 0 };
 
-    sheets.forEach(function (sheet) {
-      try {
-        syncLeadOSTab(sheet, apiUrl, apiKey);
-      } catch (err) {
-        Logger.log('LeadOS sync failed for tab ' + sheet.getName() + ' (' + sheet.getSheetId() + '): ' + err.message);
+    for (var s = 0; s < sheets.length; s++) {
+      if (Date.now() - runStartMs >= MAX_RUN_DURATION_MS || fetchBudget.count >= MAX_FETCHES_PER_RUN) {
+        Logger.log('Stopping run early to stay within Apps Script time/fetch limits.');
+        break;
       }
-    });
+      try {
+        syncLeadOSTab(sheets[s], apiUrl, apiKey, props, runStartMs, fetchBudget);
+      } catch (err) {
+        Logger.log('LeadOS sync failed for tab ' + sheets[s].getName() + ' (' + sheets[s].getSheetId() + '): ' + err.message);
+      }
+    }
   } finally {
     lock.releaseLock();
   }
 }
 
-function syncLeadOSTab(sheet, apiUrl, apiKey) {
+function syncLeadOSTab(sheet, apiUrl, apiKey, props, runStartMs, fetchBudget) {
   var nowDate = new Date();
   var nowMs = nowDate.getTime();
   var nowIso = nowDate.toISOString();
-  var collected = collectTabCandidates_(sheet, nowMs, true);
+  var nowFormatted = Utilities.formatDate(nowDate, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+  var sheetId = sheet.getSheetId();
+  var cursorKey = getCursorKey_(sheetId);
+  var cursorRow = props ? (parseInt(props.getProperty(cursorKey) || '0', 10) || 0) : 0;
 
+  var collected = collectTabCandidates_(sheet, nowMs, true, cursorRow);
   if (collected.statusColIdx === -1) {
     Logger.log('Sheet is empty or has only headers.');
     return;
   }
 
-  var BATCH_LIMIT = 30;
   var selectedCandidates = collected.newCandidates.slice(0, BATCH_LIMIT);
   if (selectedCandidates.length < BATCH_LIMIT && collected.retryCandidates.length > 0) {
     var remainingSlots = BATCH_LIMIT - selectedCandidates.length;
     selectedCandidates = selectedCandidates.concat(collected.retryCandidates.slice(0, remainingSlots));
   }
 
+  if (selectedCandidates.length === 0) {
+    Logger.log('All rows are already synced or waiting in backoff.');
+    return;
+  }
+
   var rowsToSync = selectedCandidates.map(function (item) { return item.payload; });
-  var rowIndices = selectedCandidates.map(function (item) { return item.rowNumber; });
   var candidateByRow = {};
   selectedCandidates.forEach(function (item) {
     candidateByRow[item.rowNumber] = item;
   });
 
-  if (rowsToSync.length === 0) {
-    Logger.log('All rows are already synced or waiting in backoff.');
-    return;
-  }
-
-  Logger.log('Sending ' + rowsToSync.length + ' rows to LeadOS API: ' + apiUrl);
-
-  var options = {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'x-api-key': apiKey
-    },
-    payload: JSON.stringify(rowsToSync),
-    muteHttpExceptions: true
-  };
-
-  var response = UrlFetchApp.fetch(apiUrl, options);
-  var responseCode = response.getResponseCode();
-  var responseText = response.getContentText();
-  var nowFormatted = Utilities.formatDate(nowDate, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
-
-  // Whole-request failure (non-200): do NOT count against individual rows
-  if (responseCode !== 200) {
-    Logger.log('HTTP Error ' + responseCode + ' (whole request failed; row retry counts unchanged): ' + responseText);
-    return;
-  }
-
-  var json = JSON.parse(responseText);
-  var resultMap = {};
-  (json.results || []).forEach(function (res) {
-    resultMap[res.rowId] = res;
-  });
-
+  var budget = fetchBudget || { count: 0 };
+  var startMs = runStartMs || nowMs;
   var statusColIdx = collected.statusColIdx;
   var syncedAtColIdx = collected.syncedAtColIdx;
 
-  for (var m = 0; m < rowIndices.length; m++) {
-    var sheetRow = rowIndices[m];
-    var resObj = resultMap[sheetRow];
-    var cand = candidateByRow[sheetRow];
-    var nextAttempt = (cand ? cand.priorAttempt : 0) + 1;
+  // 1. Try batch request first
+  var batchRes = postLeadPayload_(apiUrl, apiKey, rowsToSync, budget);
+  if (batchRes.ok) {
+    var resultMap = {};
+    (batchRes.json.results || []).forEach(function (res) {
+      resultMap[res.rowId] = res;
+    });
+    for (var m = 0; m < selectedCandidates.length; m++) {
+      var cand = selectedCandidates[m];
+      applyRowResult_(sheet, statusColIdx, syncedAtColIdx, cand, resultMap[cand.rowNumber], nowFormatted, nowIso);
+    }
+    if (props && props.deleteProperty) {
+      props.deleteProperty(cursorKey);
+    } else if (props && props.setProperty) {
+      props.setProperty(cursorKey, '');
+    }
+    Logger.log('Successfully synced ' + (batchRes.json.successCount || 0) + ' rows.');
+    return;
+  }
 
-    if (resObj && resObj.status === 'Synced') {
-      sheet.getRange(sheetRow, statusColIdx + 1).setValue('Synced');
-      sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
-    } else if (resObj && resObj.status === 'DuplicateReview') {
-      sheet.getRange(sheetRow, statusColIdx + 1).setValue('Duplicate - in review');
-      sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
-    } else if (resObj && resObj.status === 'Error') {
-      sheet.getRange(sheetRow, statusColIdx + 1).setValue(
-        formatRetryStatus_(nextAttempt, nowIso, resObj.error || 'Failed')
-      );
+  // 2. Batch failed (non-200 or exception): resend one row at a time without counting the batch failure
+  Logger.log('Batch failed (' + batchRes.error + '). Falling back to single-row sends...');
+  var anySingleSuccess = false;
+  var consecutiveSingleFailures = 0;
+  var failedSingleEntries = [];
+  var outageAborted = false;
+  var lastProbedRow = 0;
+
+  for (var idx = 0; idx < selectedCandidates.length; idx++) {
+    if (Date.now() - startMs >= MAX_RUN_DURATION_MS || budget.count >= MAX_FETCHES_PER_RUN) {
+      Logger.log('Stopping single-row fallback early to stay within time/fetch limits.');
+      break;
+    }
+
+    var singleCand = selectedCandidates[idx];
+    lastProbedRow = singleCand.rowNumber;
+    var singleRes = postLeadPayload_(apiUrl, apiKey, [singleCand.payload], budget);
+
+    if (singleRes.budgetExceeded) {
+      break;
+    }
+
+    if (singleRes.ok) {
+      anySingleSuccess = true;
+      consecutiveSingleFailures = 0;
+      var firstResult = (singleRes.json.results || [])[0];
+      applyRowResult_(sheet, statusColIdx, syncedAtColIdx, singleCand, firstResult, nowFormatted, nowIso);
     } else {
-      sheet.getRange(sheetRow, statusColIdx + 1).setValue(
-        formatRetryStatus_(nextAttempt, nowIso, 'No row acknowledgement from LeadOS')
-      );
+      failedSingleEntries.push({ cand: singleCand, error: singleRes.error });
+      if (!anySingleSuccess) {
+        consecutiveSingleFailures += 1;
+        if (consecutiveSingleFailures >= 3) {
+          outageAborted = true;
+          Logger.log('3 consecutive single-row failures with no success — treating as outage and saving cursor.');
+          break;
+        }
+      }
     }
   }
 
-  Logger.log('Successfully synced ' + (json.successCount || 0) + ' rows.');
+  if (anySingleSuccess) {
+    // Server is working: count each failed single row as a normal row failure
+    for (var f = 0; f < failedSingleEntries.length; f++) {
+      var entry = failedSingleEntries[f];
+      applyRowResult_(
+        sheet,
+        statusColIdx,
+        syncedAtColIdx,
+        entry.cand,
+        { status: 'Error', error: entry.error },
+        nowFormatted,
+        nowIso
+      );
+    }
+    if (props && props.deleteProperty) {
+      props.deleteProperty(cursorKey);
+    } else if (props && props.setProperty) {
+      props.setProperty(cursorKey, '');
+    }
+  } else if (outageAborted && props && props.setProperty) {
+    // Outage: leave row statuses/counts untouched and save cursor after those 3 rows (wrapping if needed)
+    var totalPool = collected.newCandidates.concat(collected.retryCandidates);
+    var nextCursor = 0;
+    for (var pIdx = 0; pIdx < totalPool.length; pIdx++) {
+      if (totalPool[pIdx].rowNumber === lastProbedRow) {
+        var nextItem = totalPool[(pIdx + 1) % totalPool.length];
+        nextCursor = nextItem ? nextItem.rowNumber : 0;
+        break;
+      }
+    }
+    props.setProperty(cursorKey, nextCursor ? String(nextCursor) : '');
+  }
 }
+```
