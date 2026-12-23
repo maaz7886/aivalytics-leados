@@ -1,6 +1,7 @@
 // api/_lib/whatsappSender.js
 // Shared server-side WhatsApp Cloud API sender.
-// Enforces automation switch, test mode, exclusions, opt-out, and 24-hour window in one place.
+// Enforces automation switch, active/needs_review state, test mode, exclusions,
+// opt-out, and 24-hour window in one place.
 
 import crypto from 'node:crypto';
 import { GRAPH_BASE_URL, redactSyncErrorMessage } from './metaLeadService.js';
@@ -8,8 +9,27 @@ import { GRAPH_BASE_URL, redactSyncErrorMessage } from './metaLeadService.js';
 export const DEFAULT_WHATSAPP_PHONE_NUMBER_ID = '1049882438210789';
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
-// Meta Graph error codes that indicate temporary rate-limit/server rejection before acceptance
-const RETRYABLE_META_ERROR_CODES = new Set([2, 4, 17, 130429, 131016]);
+export const STATUS_RANK = {
+  pending: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+  failed: 1,
+  uncertain: 0,
+  received: 3
+};
+
+// Retry ONLY HTTP 429 or documented Meta rate-limit codes that mean message was not accepted
+const RATE_LIMIT_META_CODES = new Set([4, 17, 80007, 130429, 131056]);
+
+export function redactWhatsAppError(message, accessToken = process.env.WHATSAPP_ACCESS_TOKEN) {
+  let text = redactSyncErrorMessage(message);
+  const tok = String(accessToken || '').trim();
+  if (tok) {
+    text = text.split(tok).join('[REDACTED_WHATSAPP_TOKEN]');
+  }
+  return text;
+}
 
 export function normalizeWhatsAppPhone(raw) {
   const str = String(raw || '').trim();
@@ -28,12 +48,18 @@ export function isWithin24HourWindow(lastIncomingAt, nowMs = Date.now()) {
   return nowMs - ms <= TWENTY_FOUR_HOURS_MS && nowMs >= ms;
 }
 
-function buildMetaSendPayload(recipient, { messageType, textBody, templateName, templateLanguage = 'en', templateComponents = [] }) {
-  const cleanTo = String(recipient || '').replace(/^\+/, '');
+function buildMetaSendPayload(
+  { normPhone, metaUserId },
+  { messageType, textBody, templateName, templateLanguage = 'en', templateComponents = [] }
+) {
+  const targetField = normPhone
+    ? { to: String(normPhone).replace(/^\+/, '') }
+    : { recipient: String(metaUserId) };
+
   if (messageType === 'template') {
     return {
       messaging_product: 'whatsapp',
-      to: cleanTo,
+      ...targetField,
       type: 'template',
       template: {
         name: templateName,
@@ -45,7 +71,7 @@ function buildMetaSendPayload(recipient, { messageType, textBody, templateName, 
   return {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
-    to: cleanTo,
+    ...targetField,
     type: 'text',
     text: {
       preview_url: false,
@@ -92,7 +118,7 @@ export async function sendWhatsAppMessage(
     .maybeSingle();
 
   if (settingsErr) {
-    throw new Error(`Failed to load whatsapp_settings: ${settingsErr.message}`);
+    throw new Error(`Failed to load whatsapp_settings: ${redactWhatsAppError(settingsErr.message, accessToken)}`);
   }
   if (!settings) {
     throw new Error('whatsapp_settings default row not found.');
@@ -106,15 +132,23 @@ export async function sendWhatsAppMessage(
     .maybeSingle();
 
   if (convErr) {
-    throw new Error(`Failed to load whatsapp_conversations: ${convErr.message}`);
+    throw new Error(`Failed to load whatsapp_conversations: ${redactWhatsAppError(convErr.message, accessToken)}`);
   }
   if (!conv) {
     throw new Error(`Conversation "${conversationId}" not found.`);
   }
 
   // 3. Policy checks (in one place)
-  if (isAutomation && !settings.automation_enabled) {
-    return { sent: false, blocked: true, reason: 'automation_disabled' };
+  if (isAutomation) {
+    if (!settings.automation_enabled) {
+      return { sent: false, blocked: true, reason: 'automation_disabled' };
+    }
+    if (conv.automation_status !== 'active') {
+      return { sent: false, blocked: true, reason: `conversation_${conv.automation_status}` };
+    }
+    if (conv.needs_review) {
+      return { sent: false, blocked: true, reason: 'conversation_needs_review' };
+    }
   }
 
   if (conv.opted_out) {
@@ -123,28 +157,34 @@ export async function sendWhatsAppMessage(
 
   const normPhone = normalizeWhatsAppPhone(conv.phone);
 
-  // Check whatsapp_exclusions
+  // Check whatsapp_exclusions comparing normalised phone numbers
   if (normPhone) {
-    const { data: excl, error: exclErr } = await supabase
+    const { data: allExcl, error: exclErr } = await supabase
       .from('whatsapp_exclusions')
-      .select('id, phone, reason')
-      .eq('phone', normPhone)
-      .maybeSingle();
+      .select('id, phone, reason');
 
     if (exclErr) {
-      throw new Error(`Failed to check whatsapp_exclusions: ${exclErr.message}`);
+      throw new Error(`Failed to check whatsapp_exclusions: ${redactWhatsAppError(exclErr.message, accessToken)}`);
     }
-    if (excl) {
-      return { sent: false, blocked: true, reason: 'excluded', exclusionReason: excl.reason };
+    const matchedExcl = (allExcl || []).find(
+      (row) => normalizeWhatsAppPhone(row.phone) === normPhone
+    );
+    if (matchedExcl) {
+      return { sent: false, blocked: true, reason: 'excluded', exclusionReason: matchedExcl.reason };
     }
   }
 
+  const cleanMetaId = String(conv.meta_user_id || '').trim();
+
   // Test mode check: applies to ALL sends, including staff replies
   if (settings.test_mode) {
+    const rawAllowed = new Set((settings.test_numbers || []).map((n) => String(n || '').trim()).filter(Boolean));
     const allowedTests = new Set(
       (settings.test_numbers || []).map((n) => normalizeWhatsAppPhone(n)).filter(Boolean)
     );
-    if (!normPhone || !allowedTests.has(normPhone)) {
+    const phoneAllowed = normPhone && allowedTests.has(normPhone);
+    const metaAllowed = !normPhone && cleanMetaId && rawAllowed.has(cleanMetaId);
+    if (!phoneAllowed && !metaAllowed) {
       return { sent: false, blocked: true, reason: 'test_mode_blocked' };
     }
   }
@@ -154,8 +194,7 @@ export async function sendWhatsAppMessage(
     return { sent: false, blocked: true, reason: 'outside_24h_window' };
   }
 
-  const recipient = normPhone || conv.meta_user_id;
-  if (!recipient) {
+  if (!normPhone && !cleanMetaId) {
     return { sent: false, blocked: true, reason: 'missing_recipient' };
   }
 
@@ -164,31 +203,7 @@ export async function sendWhatsAppMessage(
   }
 
   // 4. Idempotent pre-send recording in whatsapp_messages BEFORE calling Meta
-  const sendKey =
-    clientSendId ||
-    `send-${conversationId}-${crypto.randomUUID()}`;
-
-  if (clientSendId) {
-    const { data: existingMsg, error: existingErr } = await supabase
-      .from('whatsapp_messages')
-      .select('id, wa_message_id, delivery_status')
-      .eq('client_send_id', clientSendId)
-      .maybeSingle();
-
-    if (existingErr) {
-      throw new Error(`Failed to check existing send: ${existingErr.message}`);
-    }
-    if (existingMsg) {
-      return {
-        sent: existingMsg.delivery_status === 'sent' || existingMsg.delivery_status === 'delivered' || existingMsg.delivery_status === 'read',
-        duplicateSendBlocked: true,
-        messageId: existingMsg.id,
-        waMessageId: existingMsg.wa_message_id,
-        deliveryStatus: existingMsg.delivery_status
-      };
-    }
-  }
-
+  const sendKey = clientSendId || `send-${conversationId}-${crypto.randomUUID()}`;
   const msgId = `wamsg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const nowIso = new Date(nowMs).toISOString();
   const displayBody =
@@ -209,18 +224,33 @@ export async function sendWhatsAppMessage(
   });
 
   if (preInsertErr) {
-    throw new Error(`Failed to record WhatsApp send before calling Meta: ${preInsertErr.message}`);
+    if (preInsertErr.code === '23505' && clientSendId) {
+      const { data: existingMsg, error: existingErr } = await supabase
+        .from('whatsapp_messages')
+        .select('id, wa_message_id, delivery_status, error_message')
+        .eq('client_send_id', clientSendId)
+        .maybeSingle();
+
+      if (existingErr || !existingMsg) {
+        throw new Error(`Failed to fetch duplicate clientSendId record: ${redactWhatsAppError(existingErr?.message || 'Not found', accessToken)}`);
+      }
+      return {
+        sent: ['sent', 'delivered', 'read'].includes(existingMsg.delivery_status),
+        duplicateSendBlocked: true,
+        messageId: existingMsg.id,
+        waMessageId: existingMsg.wa_message_id,
+        deliveryStatus: existingMsg.delivery_status
+      };
+    }
+    throw new Error(`Failed to record WhatsApp send before calling Meta: ${redactWhatsAppError(preInsertErr.message, accessToken)}`);
   }
 
-  // 5. Call Meta Cloud API; retry ONLY clear non-acceptance failures (429 / 5xx JSON)
+  // 5. Call Meta Cloud API; retry ONLY HTTP 429 or documented Meta rate-limit codes
   const url = `${GRAPH_BASE_URL}/${encodeURIComponent(phoneNumberId)}/messages`;
-  const apiBody = buildMetaSendPayload(recipient, {
-    messageType,
-    textBody,
-    templateName,
-    templateLanguage,
-    templateComponents
-  });
+  const apiBody = buildMetaSendPayload(
+    { normPhone, metaUserId: cleanMetaId },
+    { messageType, textBody, templateName, templateLanguage, templateComponents }
+  );
 
   let attempt = 0;
   let lastErrorText = '';
@@ -238,20 +268,8 @@ export async function sendWhatsAppMessage(
         body: JSON.stringify(apiBody)
       });
     } catch (netErr) {
-      // Network error/timeout: unclear whether Meta accepted the message -> do NOT resend!
-      lastErrorText = redactSyncErrorMessage(netErr?.message || 'Network timeout / unclear result');
-      await supabase
-        .from('whatsapp_messages')
-        .update({ delivery_status: 'uncertain', error_message: lastErrorText })
-        .eq('id', msgId);
-      await supabase
-        .from('whatsapp_conversations')
-        .update({
-          needs_review: true,
-          review_reason: `Uncertain WhatsApp send (${lastErrorText}) — verify before resending`,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', conversationId);
+      lastErrorText = redactWhatsAppError(netErr?.message || 'Network timeout / unclear result', accessToken);
+      await markUncertainSend(supabase, msgId, conversationId, lastErrorText);
       return { sent: false, uncertain: true, messageId: msgId, error: lastErrorText };
     }
 
@@ -266,57 +284,79 @@ export async function sendWhatsAppMessage(
 
     if (response.ok && parsed?.messages?.[0]?.id) {
       const waMessageId = String(parsed.messages[0].id);
-      const sentAtIso = new Date().toISOString();
+      let finalStatus = 'sent';
+      let finalStatusAt = new Date().toISOString();
+      let finalError = '';
+
+      // Apply any early delivery status that arrived before wa_message_id was saved (Item 10)
+      const { data: pendingSt } = await supabase
+        .from('whatsapp_pending_statuses')
+        .select('*')
+        .eq('wa_message_id', waMessageId)
+        .maybeSingle();
+
+      if (pendingSt) {
+        const pendingRank = STATUS_RANK[pendingSt.status] ?? 0;
+        if (pendingSt.status === 'failed' || pendingRank > STATUS_RANK.sent) {
+          finalStatus = pendingSt.status;
+          finalStatusAt = pendingSt.status_at || finalStatusAt;
+          finalError = pendingSt.error_message || '';
+        }
+        await supabase.from('whatsapp_pending_statuses').delete().eq('wa_message_id', waMessageId);
+      }
+
       await supabase
         .from('whatsapp_messages')
         .update({
           wa_message_id: waMessageId,
-          delivery_status: 'sent',
-          delivery_status_at: sentAtIso,
+          delivery_status: finalStatus,
+          delivery_status_at: finalStatusAt,
+          ...(finalError ? { error_message: finalError } : {}),
           raw_payload: parsed
         })
         .eq('id', msgId);
 
-      await supabase
-        .from('whatsapp_conversations')
-        .update({ last_outgoing_at: sentAtIso, updated_at: sentAtIso })
-        .eq('id', conversationId);
+      await supabase.rpc('record_whatsapp_conversation_activity', {
+        p_conv_id: conversationId,
+        p_unread_delta: 0,
+        p_incoming_at: null,
+        p_outgoing_at: finalStatusAt,
+        p_contact_name: null,
+        p_meta_user_id: null,
+        p_pause_automation: false
+      });
 
-      return { sent: true, messageId: msgId, waMessageId, deliveryStatus: 'sent' };
+      return { sent: true, messageId: msgId, waMessageId, deliveryStatus: finalStatus };
     }
 
-    // Response was 200 OK but malformed/missing message ID -> unclear result, never resend
     if (response.ok && !parsed?.messages?.[0]?.id) {
       lastErrorText = 'Unclear 200 response from Meta (missing message id)';
-      await supabase
-        .from('whatsapp_messages')
-        .update({ delivery_status: 'uncertain', error_message: lastErrorText })
-        .eq('id', msgId);
-      await supabase
-        .from('whatsapp_conversations')
-        .update({ needs_review: true, review_reason: lastErrorText, updated_at: new Date().toISOString() })
-        .eq('id', conversationId);
+      await markUncertainSend(supabase, msgId, conversationId, lastErrorText);
       return { sent: false, uncertain: true, messageId: msgId, error: lastErrorText };
     }
 
     const metaErrCode = Number(parsed?.error?.code);
-    const isClearRetryable =
-      response.status === 429 ||
-      (response.status >= 500 && parsed !== null) ||
-      RETRYABLE_META_ERROR_CODES.has(metaErrCode);
+    const isRateLimit = response.status === 429 || RATE_LIMIT_META_CODES.has(metaErrCode);
 
-    lastErrorText = redactSyncErrorMessage(
-      parsed?.error?.message || `HTTP ${response.status}: ${rawText.slice(0, 150)}`
+    lastErrorText = redactWhatsAppError(
+      parsed?.error?.message || `HTTP ${response.status}: ${rawText.slice(0, 150)}`,
+      accessToken
     );
 
-    if (isClearRetryable && attempt <= maxRetries) {
+    if (isRateLimit && attempt <= maxRetries) {
       if (retryDelayMs > 0) {
         await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
       }
       continue;
     }
 
-    // Permanent failure (or retries exhausted after clear rejection)
+    // Every 5xx or unclear non-4xx server error is uncertain -> flag for person, do NOT resend
+    if (response.status >= 500 || (response.status !== 400 && response.status !== 401 && response.status !== 403 && response.status !== 404 && !isRateLimit)) {
+      await markUncertainSend(supabase, msgId, conversationId, lastErrorText);
+      return { sent: false, uncertain: true, messageId: msgId, error: lastErrorText };
+    }
+
+    // Clear 4xx permanent failure (or exhausted rate-limit retries)
     await supabase
       .from('whatsapp_messages')
       .update({ delivery_status: 'failed', error_message: lastErrorText, raw_payload: parsed || {} })
@@ -326,4 +366,19 @@ export async function sendWhatsAppMessage(
   }
 
   return { sent: false, failed: true, messageId: msgId, error: lastErrorText };
+}
+
+async function markUncertainSend(supabase, msgId, conversationId, errorText) {
+  await supabase
+    .from('whatsapp_messages')
+    .update({ delivery_status: 'uncertain', error_message: errorText })
+    .eq('id', msgId);
+  await supabase
+    .from('whatsapp_conversations')
+    .update({
+      needs_review: true,
+      review_reason: `Uncertain WhatsApp send (${errorText}) — verify before resending`,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', conversationId);
 }
