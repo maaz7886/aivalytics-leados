@@ -18,6 +18,65 @@ export function getProgramFee(
   return AI_PM_PROGRAM_FEE;
 }
 
+export function isEnrolledLead(lead: {
+  crmStage?: string;
+  paymentStatus?: string;
+  leadStage?: string;
+  paymentState?: string;
+}): boolean {
+  return (
+    lead.crmStage === 'Converted' ||
+    lead.paymentStatus === 'Paid' ||
+    lead.leadStage === 'Paid / Enrolled' ||
+    lead.paymentState === 'Paid in full'
+  );
+}
+
+/**
+ * Summarize revenue strictly from recorded payments (`amountPaid > 0`).
+ * Never substitutes catalog program fees for missing payment records.
+ */
+export function summarizeRecordedRevenue(
+  leads: Array<{
+    amountPaid?: number | string | null;
+    crmStage?: string;
+    paymentStatus?: string;
+    leadStage?: string;
+    paymentState?: string;
+  }>
+): {
+  totalRecorded: number;
+  recordedCount: number;
+  unrecordedEnrolledCount: number;
+} {
+  let totalRecorded = 0;
+  let recordedCount = 0;
+  let unrecordedEnrolledCount = 0;
+
+  for (const lead of leads) {
+    const paid = Number(lead.amountPaid || 0);
+    const enrolled = isEnrolledLead(lead);
+    if (paid > 0) {
+      totalRecorded += paid;
+      if (enrolled) recordedCount += 1;
+    } else if (enrolled) {
+      unrecordedEnrolledCount += 1;
+    }
+  }
+
+  return { totalRecorded, recordedCount, unrecordedEnrolledCount };
+}
+
+/**
+ * Calculate AI-PM 10% commission strictly from recorded `amountPaid` so
+ * fee updates never retroactively inflate payouts on past enrollments.
+ */
+export function calculateAiPmCommission(amountPaid?: number | string | null): number {
+  const paid = Number(amountPaid || 0);
+  if (paid <= 0) return 0;
+  return Math.round(paid * 0.1);
+}
+
 export interface OfferingDefinition {
   id: 'workshop-3day' | 'ai-pm';
   name: string;

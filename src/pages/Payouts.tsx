@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Button } from '../components/ui/Button';
 import { downloadCsv, downloadPdfReport } from '../utils/exportUtils';
-import { CORE_OFFERINGS } from '../utils/offeringTemplates';
+import { CORE_OFFERINGS, calculateAiPmCommission, summarizeRecordedRevenue } from '../utils/offeringTemplates';
 import {
   Download,
   FileText,
@@ -51,13 +51,15 @@ export default function Payouts() {
       return l.programId === 'ai-builder' || p.includes('builder') || p.includes('workshop');
     }).length;
 
-    const aiPmCount = convertedLeads.filter((l) => {
+    const aiPmLeads = convertedLeads.filter((l) => {
       const p = (l.programName || '').toLowerCase();
       return l.programId === 'ai-pm' || p.includes('pm') || p.includes('project');
-    }).length;
+    });
+    const aiPmCount = aiPmLeads.length;
+    const { unrecordedEnrolledCount } = summarizeRecordedRevenue(aiPmLeads);
 
     const workshopEarnings = workshopCount * COMMISSION_WORKSHOP;
-    const aiPmEarnings = aiPmCount * COMMISSION_AIPM;
+    const aiPmEarnings = aiPmLeads.reduce((sum, l) => sum + calculateAiPmCommission(l.amountPaid), 0);
     const totalEarnings = workshopEarnings + aiPmEarnings;
 
     return {
@@ -65,10 +67,11 @@ export default function Payouts() {
       totalConverted: convertedLeads.length,
       workshopCount,
       aiPmCount,
+      unrecordedAiPmCount: unrecordedEnrolledCount,
       workshopEarnings,
       aiPmEarnings,
       totalEarnings,
-      status: totalEarnings > 0 ? 'Approved for Payout' : 'No Enrollments'
+      status: totalEarnings > 0 ? 'Approved for Payout' : unrecordedEnrolledCount > 0 ? 'Pending Amount' : 'No Enrollments'
     };
   });
 

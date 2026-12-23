@@ -13,7 +13,7 @@ import { TempTag } from '../components/ui/TempTag';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/EmptyState';
 import { formatPhoneNumber, formatRelativeTime } from '../utils/tableFormatters';
-import { getProgramFee, WORKSHOP_PROGRAM_FEE } from '../utils/offeringTemplates';
+import { summarizeRecordedRevenue } from '../utils/offeringTemplates';
 import {
   isJourneyExited,
   getJourneyStatus,
@@ -241,17 +241,11 @@ export default function SalespersonWorkspace() {
   const notConnectedCallsToday = callsMadeToday - connectedCallsToday;
   const connectedRatio = callsMadeToday > 0 ? Math.round((connectedCallsToday / callsMadeToday) * 100) : 0;
 
-  // Enrolled conversions value
+  // Enrolled conversions value (strictly recorded payments)
   const enrolledLeads = repLeads.filter(
     (l) => l.crmStage === 'Converted' || l.paymentStatus === 'Paid' || l.paymentState === 'Paid in full'
   );
-  const aiPmFee = getProgramFee(programs, 'ai-pm');
-  const enrolledValue = enrolledLeads.reduce((acc, l) => {
-    const paid = Number(l.amountPaid || 0);
-    if (paid > 0) return acc + paid;
-    const isAiPm = (l.programName || '').toLowerCase().includes('pm');
-    return acc + (isAiPm ? aiPmFee : WORKSHOP_PROGRAM_FEE);
-  }, 0);
+  const { totalRecorded: enrolledValue, unrecordedEnrolledCount } = summarizeRecordedRevenue(repLeads);
 
   // Filtered assigned leads for Tab 2
   const filteredAssignedLeads = repLeads.filter((lead) => {
@@ -624,7 +618,9 @@ export default function SalespersonWorkspace() {
             ₹{enrolledValue.toLocaleString('en-IN')}
           </div>
           <div className="text-[12px] text-[#6B6B66]">
-            From AI Builder & AI-PM cohorts
+            {unrecordedEnrolledCount > 0
+              ? `${unrecordedEnrolledCount} enrolled with no amount`
+              : 'From recorded AI Builder & AI-PM payments'}
           </div>
         </div>
 

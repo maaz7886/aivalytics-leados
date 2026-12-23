@@ -16,7 +16,7 @@ import {
   getSpeedToLead,
   isStuck
 } from '../utils/leadJourney';
-import { CORE_OFFERINGS } from '../utils/offeringTemplates';
+import { CORE_OFFERINGS, summarizeRecordedRevenue } from '../utils/offeringTemplates';
 import { downloadCsv, downloadPdfReport } from '../utils/exportUtils';
 import { TrendingUp, IndianRupee, Target, Award, BarChart3, PieChart as PieChartIcon, Download, FileText } from 'lucide-react';
 
@@ -119,20 +119,12 @@ export default function Analytics() {
     return sum;
   }, 0);
 
-  const collectedRevenue = pool.reduce((sum, l) => {
-    const paid = Number(l.amountPaid || 0);
-    if (paid > 0) return sum + paid;
-    if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') {
-      return sum + resolveFee(l.programId, l.programName);
-    }
-    return sum;
-  }, 0);
+  const { totalRecorded: collectedRevenue, recordedCount, unrecordedEnrolledCount } = summarizeRecordedRevenue(pool);
 
   const winRate = totalLeads > 0 && converted > 0 ? `${((converted / totalLeads) * 100).toFixed(1)}%` : '0.0%';
-  const defaultAiPmFee = resolveFee('ai-pm');
-  const avgDealValue = converted > 0
-    ? `₹${Math.round(collectedRevenue / converted).toLocaleString('en-IN')}`
-    : `₹${defaultAiPmFee.toLocaleString('en-IN')}`;
+  const avgDealValue = recordedCount > 0
+    ? `₹${Math.round(collectedRevenue / recordedCount).toLocaleString('en-IN')}`
+    : 'Amount not recorded';
 
   // Dynamic Campaign Attribution from Live Database
   const campaignMap = new Map<string, { leads: number; qualified: number; customers: number; revenue: number }>();
@@ -143,7 +135,8 @@ export default function Analytics() {
     if (l.crmStage === 'Qualified' || l.crmStage === 'Details Sent on WhatsApp') entry.qualified++;
     if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') {
       entry.customers++;
-      entry.revenue += Number(l.amountPaid || 0) || resolveFee(l.programId, l.programName);
+      const paid = Number(l.amountPaid || 0);
+      if (paid > 0) entry.revenue += paid;
     }
     campaignMap.set(camp, entry);
   });
@@ -211,7 +204,12 @@ export default function Analytics() {
 
   const metricCards = [
     { label: 'Pipeline Revenue', value: `₹${Math.round(pipelineRevenue).toLocaleString('en-IN')}`, icon: TrendingUp, badge: 'Active Pipeline' },
-    { label: 'Collected Revenue', value: `₹${Math.round(collectedRevenue).toLocaleString('en-IN')}`, icon: IndianRupee, badge: 'Realized' },
+    {
+      label: 'Collected Revenue',
+      value: `₹${Math.round(collectedRevenue).toLocaleString('en-IN')}`,
+      icon: IndianRupee,
+      badge: unrecordedEnrolledCount > 0 ? `${unrecordedEnrolledCount} enrolled with no amount` : 'Recorded Payments'
+    },
     { label: 'Avg Deal Value', value: avgDealValue, icon: Target, badge: 'Per Cohort' },
     { label: 'Conversion / Win Rate', value: winRate, icon: Award, badge: `${converted} converted` }
   ];

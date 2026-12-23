@@ -12,7 +12,7 @@ import MetaLeadSimulatorModal from '../components/MetaLeadSimulatorModal';
 import { ExitReasonModal, type ExitMode } from '../components/LostReasonModal';
 import { formatPhoneNumber } from '../utils/tableFormatters';
 import { isStuck, getDaysInFunnel, getJourneyStatus, isJourneyExited } from '../utils/leadJourney';
-import { getProgramFee, WORKSHOP_PROGRAM_FEE } from '../utils/offeringTemplates';
+import { getProgramFee, summarizeRecordedRevenue, WORKSHOP_PROGRAM_FEE } from '../utils/offeringTemplates';
 import {
   Users,
   AlertCircle,
@@ -200,14 +200,7 @@ export default function Dashboard() {
   const aiPmFee = getProgramFee(programs, 'ai-pm');
   const aiBuilderFee = WORKSHOP_PROGRAM_FEE;
 
-  const collectedRevenue = enrolledLeads.reduce((acc, l) => {
-    const paid = Number(l.amountPaid || 0);
-    if (paid > 0) return acc + paid;
-    const lower = (l.programName || '').toLowerCase();
-    if (lower.includes('pm') || l.programId === 'ai-pm') return acc + aiPmFee;
-    if (lower.includes('builder') || lower.includes('workshop')) return acc + aiBuilderFee;
-    return acc + aiPmFee;
-  }, 0);
+  const { totalRecorded: collectedRevenue, unrecordedEnrolledCount } = summarizeRecordedRevenue(filteredLeads);
 
   const pipelinePotentialValue = filteredLeads.reduce((acc, l) => {
     if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') return acc;
@@ -710,7 +703,8 @@ export default function Dashboard() {
             ₹{collectedRevenue.toLocaleString('en-IN')}
           </div>
           <div className="text-[12px] text-[#6B6B66]">
-            {enrolledAiPm.length} AI-PM (₹{aiPmFee.toLocaleString('en-IN')}) · {enrolledAiBuilder.length} AI Builder (₹{aiBuilderFee.toLocaleString('en-IN')})
+            {enrolledAiPm.length} AI-PM · {enrolledAiBuilder.length} AI Builder
+            {unrecordedEnrolledCount > 0 ? ` · ${unrecordedEnrolledCount} enrolled with no amount` : ''}
           </div>
         </div>
 
