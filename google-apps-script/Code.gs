@@ -478,4 +478,3 @@ function syncLeadOSTab(sheet, apiUrl, apiKey) {
 
   Logger.log('Successfully synced ' + (json.successCount || 0) + ' rows.');
 }
-```
