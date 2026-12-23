@@ -16,12 +16,17 @@ import {
 function createMockAppsScriptEnv(
   initialRows,
   apiHandler,
-  { tabIds = '1', initialTimeMs = Date.UTC(2026, 11, 24, 3, 0, 0) } = {}
+  { tabIds = '1', extraSheets = [], initialTimeMs = Date.UTC(2026, 11, 24, 3, 0, 0) } = {}
 ) {
   const rows = initialRows.map((r) => [...r]);
   const apiCalls = [];
   const logs = [];
   let nowMs = initialTimeMs;
+  const propsStore = new Map([
+    ['LEADOS_API_URL', 'https://mock.leados/api/integrations/sheet-leads'],
+    ['LEADOS_API_KEY', 'test-key'],
+    ['LEADOS_SHEET_TAB_IDS', tabIds]
+  ]);
 
   const RealDate = Date;
   class FakeDate extends RealDate {
@@ -34,22 +39,27 @@ function createMockAppsScriptEnv(
     }
   }
 
-  const mockSheet = {
-    getSheetId: () => 1,
-    getName: () => 'Leads',
-    getLastColumn: () => rows[0].length,
-    getDataRange: () => ({
-      getValues: () => rows.map((r) => [...r])
-    }),
-    getRange: (row, col, numRows = 1, numCols = 1) => ({
-      getValues: () =>
-        rows.slice(row - 1, row - 1 + numRows).map((r) => r.slice(col - 1, col - 1 + numCols)),
-      setValue: (val) => {
-        while (rows[row - 1].length < col) rows[row - 1].push('');
-        rows[row - 1][col - 1] = val;
-      }
-    })
-  };
+  function makeSheet(id, name, sheetRows) {
+    return {
+      getSheetId: () => id,
+      getName: () => name,
+      getLastColumn: () => sheetRows[0].length,
+      getDataRange: () => ({
+        getValues: () => sheetRows.map((r) => [...r])
+      }),
+      getRange: (row, col, numRows = 1, numCols = 1) => ({
+        getValues: () =>
+          sheetRows.slice(row - 1, row - 1 + numRows).map((r) => r.slice(col - 1, col - 1 + numCols)),
+        setValue: (val) => {
+          while (sheetRows[row - 1].length < col) sheetRows[row - 1].push('');
+          sheetRows[row - 1][col - 1] = val;
+        }
+      })
+    };
+  }
+
+  const primarySheet = makeSheet(1, 'Leads', rows);
+  const allSheets = [primarySheet, ...extraSheets.map((s) => makeSheet(s.id, s.name, s.rows))];
 
   const sandbox = {
     console,
@@ -64,13 +74,9 @@ function createMockAppsScriptEnv(
     isNaN,
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperty: (k) => {
-          if (k === 'LEADOS_API_URL') return 'https://mock.leados/api/integrations/sheet-leads';
-          if (k === 'LEADOS_API_KEY') return 'test-key';
-          if (k === 'LEADOS_SHEET_TAB_IDS') return tabIds;
-          return '';
-        },
-        setProperty: () => {}
+        getProperty: (k) => propsStore.get(k) ?? '',
+        setProperty: (k, v) => propsStore.set(k, String(v)),
+        deleteProperty: (k) => propsStore.delete(k)
       })
     },
     LockService: {
@@ -81,8 +87,8 @@ function createMockAppsScriptEnv(
     },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({
-        getSheets: () => [mockSheet],
-        getActiveSheet: () => mockSheet
+        getSheets: () => allSheets,
+        getActiveSheet: () => primarySheet
       })
     },
     UrlFetchApp: {
@@ -122,6 +128,167 @@ function createMockAppsScriptEnv(
   };
 }
 
+function make40Rows() {
+  const initialRows = [['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At']];
+  for (let i = 1; i <= 40; i++) {
+    initialRows.push([
+      `Lead ${i}`,
+      `98765400${String(i).padStart(2, '0')}`,
+      `lead${i}@example.com`,
+      '',
+      ''
+    ]);
+  }
+  return initialRows;
+}
+
+test('Item 1: 40 new rows where any request containing row 2 returns 500 -> other 39 sync, row 2 goes into retry', () => {
+  const { sandbox, rows } = createMockAppsScriptEnv(make40Rows(), (batch) => {
+    if (batch.some((r) => r.rowId === 2)) {
+      return { code: 500, body: 'Bad row 2' };
+    }
+    return {
+      code: 200,
+      body: {
+        successCount: batch.length,
+        results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+      }
+    };
+  });
+
+  sandbox.syncLeadsToLeadOS();
+  sandbox.syncLeadsToLeadOS();
+
+  assert.match(rows[1][3], /^Error \[1\/16 @ /);
+  for (let r = 2; r <= 40; r++) {
+    assert.equal(rows[r][3], 'Synced');
+  }
+});
+
+test('Item 1: 40 new rows where any request with >20 rows returns 504 -> all 40 sync', () => {
+  const { sandbox, rows } = createMockAppsScriptEnv(make40Rows(), (batch) => {
+    if (batch.length > 20) {
+      return { code: 504, body: 'Gateway Timeout' };
+    }
+    return {
+      code: 200,
+      body: {
+        successCount: batch.length,
+        results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+      }
+    };
+  });
+
+  sandbox.syncLeadsToLeadOS();
+  sandbox.syncLeadsToLeadOS();
+
+  for (let r = 1; r <= 40; r++) {
+    assert.equal(rows[r][3], 'Synced');
+  }
+});
+
+test('Item 1: first 3 rows always fail (500) -> cursor advances and the other 37 still sync', () => {
+  const { sandbox, rows } = createMockAppsScriptEnv(make40Rows(), (batch) => {
+    if (batch.some((r) => r.rowId === 2 || r.rowId === 3 || r.rowId === 4)) {
+      return { code: 500, body: 'Permanent bad first 3 rows' };
+    }
+    return {
+      code: 200,
+      body: {
+        successCount: batch.length,
+        results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+      }
+    };
+  });
+
+  // Run 1 hits rows 2,3,4 -> outage abort + cursor=5
+  // Run 2 syncs 5..34 (30 rows)
+  // Run 3 hits remaining 35..41 + 2,3,4 -> single-row fallback syncs 35..41 & marks 2,3,4 as Error [1/16]
+  sandbox.syncLeadsToLeadOS();
+  sandbox.syncLeadsToLeadOS();
+  sandbox.syncLeadsToLeadOS();
+
+  assert.match(rows[1][3], /^Error \[1\/16 @ /);
+  assert.match(rows[2][3], /^Error \[1\/16 @ /);
+  assert.match(rows[3][3], /^Error \[1\/16 @ /);
+  for (let r = 4; r <= 40; r++) {
+    assert.equal(rows[r][3], 'Synced');
+  }
+});
+
+test('Item 1: full outage of 10 minutes and of 24 hours -> no row counted, all sync afterwards', () => {
+  for (const outageMinutes of [10, 24 * 60]) {
+    let outage = true;
+    const initialRows = [
+      ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
+      ['Lead 1', '9876500001', 'a@example.com', '', ''],
+      ['Lead 2', '9876500002', 'b@example.com', '', ''],
+      ['Lead 3', '9876500003', 'c@example.com', '', ''],
+      ['Lead 4', '9876500004', 'd@example.com', '', '']
+    ];
+    const { sandbox, rows, advanceMinutes } = createMockAppsScriptEnv(initialRows, (batch) => {
+      if (outage) return { code: 503, body: 'Outage' };
+      return {
+        code: 200,
+        body: {
+          successCount: batch.length,
+          results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+        }
+      };
+    });
+
+    const stepMinutes = outageMinutes <= 10 ? 1 : 60;
+    const steps = outageMinutes / stepMinutes;
+    for (let i = 0; i < steps; i++) {
+      sandbox.syncLeadsToLeadOS();
+      advanceMinutes(stepMinutes);
+    }
+
+    for (let r = 1; r <= 4; r++) {
+      assert.equal(rows[r][3], '', `Outage (${outageMinutes}m) must not count against row ${r + 1}`);
+    }
+
+    outage = false;
+    sandbox.syncLeadsToLeadOS();
+    for (let r = 1; r <= 4; r++) {
+      assert.equal(rows[r][3], 'Synced');
+    }
+  }
+});
+
+test('Item 1: fetch throwing an exception does not corrupt rows and recovers when network returns', () => {
+  let throwNet = true;
+  const initialRows = [
+    ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
+    ['Net Lead 1', '9876511111', 'n1@example.com', '', ''],
+    ['Net Lead 2', '9876511112', 'n2@example.com', '', ''],
+    ['Net Lead 3', '9876511113', 'n3@example.com', '', '']
+  ];
+  const { sandbox, rows } = createMockAppsScriptEnv(initialRows, (batch) => {
+    if (throwNet) {
+      throw new Error('DNS resolution failed');
+    }
+    return {
+      code: 200,
+      body: {
+        successCount: batch.length,
+        results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+      }
+    };
+  });
+
+  sandbox.syncLeadsToLeadOS();
+  assert.equal(rows[1][3], '');
+  assert.equal(rows[2][3], '');
+  assert.equal(rows[3][3], '');
+
+  throwNet = false;
+  sandbox.syncLeadsToLeadOS();
+  assert.equal(rows[1][3], 'Synced');
+  assert.equal(rows[2][3], 'Synced');
+  assert.equal(rows[3][3], 'Synced');
+});
+
 test('Item 1: Code.gs marks DuplicateReview as "Duplicate - in review" and skips on subsequent runs', () => {
   const initialRows = [
     ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
@@ -142,81 +309,6 @@ test('Item 1: Code.gs marks DuplicateReview as "Duplicate - in review" and skips
   assert.equal(apiCalls.length, 1);
 });
 
-test('Item 1: 10-minute outage (10x HTTP 500) does not count against rows, and recovery syncs every lead', () => {
-  const initialRows = [
-    ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
-    ['Outage Lead 1', '9876500001', 'out1@example.com', '', ''],
-    ['Outage Lead 2', '9876500002', 'out2@example.com', '', '']
-  ];
-
-  let outageActive = true;
-  const { sandbox, rows, advanceMinutes } = createMockAppsScriptEnv(initialRows, (batch) => {
-    if (outageActive) {
-      return { code: 503, body: 'Database unavailable' };
-    }
-    return {
-      code: 200,
-      body: {
-        successCount: batch.length,
-        results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
-      }
-    };
-  });
-
-  // Simulate 10 consecutive 1-minute triggers during outage
-  for (let i = 0; i < 10; i++) {
-    sandbox.syncLeadsToLeadOS();
-    advanceMinutes(1);
-  }
-  // Status must still be blank (outage never counted against individual rows)
-  assert.equal(rows[1][3], '');
-  assert.equal(rows[2][3], '');
-
-  // Recover and run
-  outageActive = false;
-  sandbox.syncLeadsToLeadOS();
-  assert.equal(rows[1][3], 'Synced');
-  assert.equal(rows[2][3], 'Synced');
-});
-
-test('Item 1: failing rows do not block new rows, and longest-waiting retries rotate fairly', () => {
-  const initialRows = [['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At']];
-  for (let i = 1; i <= 35; i++) {
-    // Rows 2..36 already failed once at staggered times (row 2 oldest, row 36 newest)
-    const ts = new Date(Date.UTC(2026, 11, 24, 1, 0, 0) + i * 1000).toISOString();
-    initialRows.push([
-      `Failing Lead ${i}`,
-      `90000000${String(i).padStart(2, '0')}`,
-      `fail${i}@example.com`,
-      `Error [1/16 @ ${ts}]: row error`,
-      ''
-    ]);
-  }
-  initialRows.push(['Fresh Lead A', '9999988881', 'fresha@example.com', '', '']);
-  initialRows.push(['Fresh Lead B', '9999988882', 'freshb@example.com', '', '']);
-
-  const { sandbox, rows, apiCalls } = createMockAppsScriptEnv(initialRows, (batch) => ({
-    successCount: 2,
-    results: batch.map((r) =>
-      r.email.startsWith('fresh')
-        ? { rowId: r.rowId, status: 'Synced' }
-        : { rowId: r.rowId, status: 'Error', error: 'still bad' }
-    )
-  }));
-
-  sandbox.syncLeadsToLeadOS();
-  assert.equal(apiCalls.length, 1);
-  const sentEmails = apiCalls[0].map((r) => r.email);
-  // Both fresh leads synced despite 35 failing rows ahead of them
-  assert.ok(sentEmails.includes('fresha@example.com'));
-  assert.ok(sentEmails.includes('freshb@example.com'));
-  assert.equal(rows[36][3], 'Synced');
-  assert.equal(rows[37][3], 'Synced');
-  // First 28 oldest-waiting failing rows got retried (leaving 7), and next run will pick those 7 first
-  assert.ok(sentEmails.includes('fail1@example.com'));
-  assert.equal(sentEmails.includes('fail35@example.com'), false);
-});
-
 test('Item 1: permanently bad row ends as "Needs attention" after 16 attempts', () => {
   const ts = new Date(Date.UTC(2026, 11, 20, 0, 0, 0)).toISOString();
   const initialRows = [
@@ -233,24 +325,45 @@ test('Item 1: permanently bad row ends as "Needs attention" after 16 attempts', 
   assert.equal(rows[1][3], 'Needs attention: invalid payload');
 });
 
-test('Item 2: missing LEADOS_SHEET_TAB_IDS stops without sending, and previewLeadOSSync is read-only', () => {
+test('Item 2: previewLeadOSSync with no LEADOS_SHEET_TAB_IDS lists every tab name and ID without sending or changing anything', () => {
   const initialRows = [
     ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
     ['Preview Lead', '9876543219', 'prev@example.com', '', '']
   ];
+  const extraSheets = [
+    {
+      id: 4242,
+      name: 'WhatsApp leads',
+      rows: [
+        ['Lead ID', 'Name', 'Phone'],
+        ['lead-1', 'Sample', '9876500000']
+      ]
+    }
+  ];
 
-  const missingEnv = createMockAppsScriptEnv(initialRows, () => ({ results: [] }), { tabIds: '' });
-  assert.throws(() => missingEnv.sandbox.syncLeadsToLeadOS(), /LEADOS_SHEET_TAB_IDS is required/);
-  assert.equal(missingEnv.apiCalls.length, 0);
+  const env = createMockAppsScriptEnv(initialRows, () => ({ results: [] }), {
+    tabIds: '',
+    extraSheets
+  });
 
-  const previewEnv = createMockAppsScriptEnv(initialRows, () => ({ results: [] }), { tabIds: '1' });
-  const preview = previewEnv.sandbox.previewLeadOSSync();
-  assert.equal(previewEnv.apiCalls.length, 0);
-  assert.equal(preview.length, 1);
-  assert.equal(preview[0].name, 'Leads');
-  assert.equal(preview[0].id, '1');
-  assert.equal(preview[0].wouldSendNow, 1);
-  assert.equal(previewEnv.rows[1][3], '');
+  // syncLeadsToLeadOS must still stop
+  assert.throws(() => env.sandbox.syncLeadsToLeadOS(), /LEADOS_SHEET_TAB_IDS is required/);
+  assert.equal(env.apiCalls.length, 0);
+
+  // previewLeadOSSync lists every tab's name and ID without sending or changing anything
+  const preview = env.sandbox.previewLeadOSSync();
+  assert.equal(env.apiCalls.length, 0);
+  assert.equal(preview.length, 2);
+  assert.deepEqual(
+    preview.map((p) => ({ name: p.name, id: p.id })),
+    [
+      { name: 'Leads', id: '1' },
+      { name: 'WhatsApp leads', id: '4242' }
+    ]
+  );
+  assert.equal(env.rows[1][3], '');
+  assert.ok(env.logs.some((l) => l.includes('Leads') && l.includes('1')));
+  assert.ok(env.logs.some((l) => l.includes('WhatsApp leads') && l.includes('4242')));
 });
 
 function createMockSupabase({ failReviewInsert = false, initialReviews = [] } = {}) {
