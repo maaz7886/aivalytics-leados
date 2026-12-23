@@ -80,16 +80,16 @@ export default function Dashboard() {
   }, []);
 
   const handleResolveDuplicateReview = async (reviewId: string) => {
-    setDuplicateReviews((prev) => prev.filter((r) => r.id !== reviewId));
-    try {
-      await supabase
-        .from('duplicate_lead_reviews')
-        .update({ status: 'resolved', resolved_at: new Date().toISOString() })
-        .eq('id', reviewId);
-      showDashboardToast('Duplicate review marked resolved.');
-    } catch {
-      // Non-fatal
+    const { error } = await supabase
+      .from('duplicate_lead_reviews')
+      .update({ status: 'resolved', resolved_at: new Date().toISOString() })
+      .eq('id', reviewId);
+    if (error) {
+      showDashboardToast(`Failed to mark review resolved: ${error.message}`);
+      return;
     }
+    setDuplicateReviews((prev) => prev.filter((r) => r.id !== reviewId));
+    showDashboardToast('Duplicate review marked resolved.');
   };
 
   // Side Panel state

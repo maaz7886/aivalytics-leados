@@ -442,68 +442,121 @@ function formatIngestRpcError(error) {
 }
 
 /**
- * Record a duplicate-match (`21000`) submission for Admin review without losing data or auto-merging.
+ * Build a deterministic, stable review key per submission so retries and daily syncs
+ * never create duplicate review rows or re-open resolved/dismissed ones.
+ */
+export function buildDuplicateReviewId(source, row) {
+  const canonicalMetaId = String(row?.meta_lead_id || '')
+    .trim()
+    .replace(/^l:/i, '');
+  if (canonicalMetaId) {
+    return `dup-meta-${canonicalMetaId}`;
+  }
+
+  const normSource = String(source || row?.source || 'unknown')
+    .trim()
+    .toLowerCase();
+  const normPhone = String(row?.phone || '')
+    .replace(/\D/g, '')
+    .replace(/^(91|0)([0-9]{10})$/, '$2');
+  const normEmail = String(row?.email || '').trim().toLowerCase();
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${normSource}|${normPhone}|${normEmail}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `dup-${normSource.replace(/[^a-z0-9]+/g, '-')}-${digest}`;
+}
+
+/**
+ * Record a duplicate-match (`21000`) submission for Admin review without losing data,
+ * creating repeat alerts, or reopening resolved reviews. Fails loudly if save fails.
  */
 export async function recordDuplicateLeadReview(supabase, { source, row, errorMessage }) {
-  const reviewId = `dup-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const reviewId = buildDuplicateReviewId(source, row);
   const nowIso = new Date().toISOString();
+
+  // 1. Check if a review already exists for this deterministic key
+  const { data: existing, error: selectError } = await supabase
+    .from('duplicate_lead_reviews')
+    .select('id, status, matched_lead_ids')
+    .eq('id', reviewId)
+    .maybeSingle();
+
+  if (selectError) {
+    throw new Error(`Failed to check duplicate_lead_reviews: ${formatIngestRpcError(selectError)}`);
+  }
+
+  if (existing) {
+    return {
+      reviewId: existing.id,
+      matchedLeadIds: existing.matched_lead_ids || [],
+      alreadyRecorded: true,
+      reviewStatus: existing.status
+    };
+  }
+
+  // 2. Look up matching lead IDs for admin context
   const matchedLeadIds = [];
+  const email = String(row?.email || '').trim().toLowerCase();
+  const digits = String(row?.phone || '').replace(/\D/g, '').replace(/^(91|0)([0-9]{10})$/, '$2');
+  const orParts = [];
+  if (row?.meta_lead_id) orParts.push(`meta_lead_id.eq.${row.meta_lead_id}`);
+  if (email) orParts.push(`email.ilike.${email}`);
+  if (digits.length >= 10) orParts.push(`phone.ilike.%${digits}`);
 
-  try {
-    const email = String(row?.email || '').trim().toLowerCase();
-    const digits = String(row?.phone || '').replace(/\D/g, '').replace(/^(91|0)([0-9]{10})$/, '$2');
-    const orParts = [];
-    if (row?.meta_lead_id) orParts.push(`meta_lead_id.eq.${row.meta_lead_id}`);
-    if (email) orParts.push(`email.ilike.${email}`);
-    if (digits.length >= 10) orParts.push(`phone.ilike.%${digits}`);
-
-    if (orParts.length > 0) {
-      const { data: matches } = await supabase
-        .from('leads')
-        .select('id')
-        .or(orParts.join(','))
-        .limit(10);
-      for (const m of matches || []) {
-        if (m?.id) matchedLeadIds.push(m.id);
-      }
+  if (orParts.length > 0) {
+    const { data: matches } = await supabase
+      .from('leads')
+      .select('id')
+      .or(orParts.join(','))
+      .limit(10);
+    for (const m of matches || []) {
+      if (m?.id) matchedLeadIds.push(m.id);
     }
-  } catch {
-    // Non-fatal lookup
   }
 
-  try {
-    await supabase.from('duplicate_lead_reviews').insert({
-      id: reviewId,
-      source: source || row?.source || 'unknown',
-      meta_lead_id: row?.meta_lead_id || null,
-      full_name: row?.full_name || 'Unknown Lead',
-      email: row?.email || '',
-      phone: row?.phone || '',
-      form_id: row?.form_id || '',
-      payload: row || {},
-      matched_lead_ids: matchedLeadIds,
-      status: 'pending',
-      error_message: redactSyncErrorMessage(errorMessage || 'Multiple LeadOS records matched (SQLSTATE 21000)'),
-      created_at: nowIso
-    });
-  } catch {
-    // Non-fatal if duplicate_lead_reviews table is not migrated yet
+  // 3. Insert the new review row and check returned error
+  const { error: insertError } = await supabase.from('duplicate_lead_reviews').insert({
+    id: reviewId,
+    source: source || row?.source || 'unknown',
+    meta_lead_id: row?.meta_lead_id || null,
+    full_name: row?.full_name || 'Unknown Lead',
+    email: row?.email || '',
+    phone: row?.phone || '',
+    form_id: row?.form_id || '',
+    payload: row || {},
+    matched_lead_ids: matchedLeadIds,
+    status: 'pending',
+    error_message: redactSyncErrorMessage(errorMessage || 'Multiple LeadOS records matched (SQLSTATE 21000)'),
+    created_at: nowIso
+  });
+
+  if (insertError) {
+    if (insertError.code === '23505') {
+      return {
+        reviewId,
+        matchedLeadIds,
+        alreadyRecorded: true
+      };
+    }
+    throw new Error(`Failed to save duplicate_lead_reviews: ${formatIngestRpcError(insertError)}`);
   }
 
-  try {
-    await supabase.from('notifications').insert({
-      id: `notif-dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: 'Duplicate Lead Needs Admin Review',
-      message: `${row?.full_name || 'Incoming lead'} (${row?.phone || row?.email || 'no contact'}) matched multiple existing leads (${matchedLeadIds.join(', ') || 'multiple'}).`,
-      type: 'warning',
-      read: false,
-      created_at: nowIso
-    });
-  } catch {
-    // Non-fatal if notifications table is absent
+  // 4. Insert admin notification using actual notifications schema (`content`, no `type`)
+  const { error: notifError } = await supabase.from('notifications').insert({
+    id: `notif-${reviewId}`,
+    title: 'Duplicate Lead Needs Admin Review',
+    content: `${row?.full_name || 'Incoming lead'} (${row?.phone || row?.email || 'no contact'}) matched multiple existing leads (${matchedLeadIds.join(', ') || 'multiple'}).`,
+    read: false,
+    action_url: '/dashboard',
+    created_at: nowIso
+  });
+  if (notifError) {
+    console.warn('[duplicate-review] Notification insert failed (non-fatal):', formatIngestRpcError(notifError));
   }
 
-  return { reviewId, matchedLeadIds };
+  return { reviewId, matchedLeadIds, alreadyRecorded: false };
 }
 
 /**
