@@ -38,6 +38,8 @@ import {
   fetchLeadsFromSupabase,
   insertBulkLeadsToSupabase,
   insertLeadToSupabase,
+  updateLeadInSupabase,
+  updateBulkLeadsInSupabase,
   updateLeadStageInSupabase,
   deleteLeadsWithResultFromSupabase,
   deleteBulkLeadsFromSupabase,
@@ -1720,7 +1722,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === leadId) {
           const updated = { ...l, assignedSalesperson: salespersonName, assignedAt: now };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           insertTimelineEventToDb({
             leadId,
             eventType: 'lead_assigned',
@@ -1765,7 +1767,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return l;
       });
       if (toUpdate.length > 0) {
-        insertBulkLeadsToSupabase(toUpdate);
+        updateBulkLeadsInSupabase(toUpdate);
       }
       return nextLeads;
     });
@@ -1848,7 +1850,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return l;
       });
       if (toUpdate.length > 0) {
-        insertBulkLeadsToSupabase(toUpdate);
+        updateBulkLeadsInSupabase(toUpdate);
       }
       return nextLeads;
     });
@@ -2002,7 +2004,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === id) {
           const updated = { ...l, ...updates };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2036,7 +2038,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             : {})
         };
-        insertLeadToSupabase(updated);
+        updateLeadInSupabase(updated);
         return updated;
       })
     );
@@ -2127,7 +2129,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: updatedHistory,
             intentScore: newNote.aiAnalysis.purchaseIntent
           };
-          insertLeadToSupabase(updatedLead);
+          updateLeadInSupabase(updatedLead);
           return updatedLead;
         }
         return l;
@@ -2175,7 +2177,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             numberOfFollowUps: (l.numberOfFollowUps || 0) + 1,
             callNotesHistory: updatedHistory
           };
-          insertLeadToSupabase(updatedLead);
+          updateLeadInSupabase(updatedLead);
           return updatedLead;
         }
         return l;
@@ -2500,7 +2502,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }
               : {})
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2543,7 +2545,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           else if (stage === 'Unqualified') crmStage = 'Unqualified';
 
           const updated = { ...l, leadStage: stage, crmStage };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2560,7 +2562,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === taskData.leadId) {
           const updated = { ...l, nextTask: newTask, nextFollowUp: newTask.dueDateTime };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2576,7 +2578,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...l,
             nextTask: { ...l.nextTask, completionStatus: 'Completed' as const }
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2618,7 +2620,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             crmStage: isPaid ? 'Converted' : (l.crmStage || 'New Lead'),
             paymentRecords: [rec, ...(l.paymentRecords || [])]
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2731,7 +2733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...existingCallNotes]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2827,7 +2829,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...(l.callNotesHistory || [])]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2918,7 +2920,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...(l.callNotesHistory || [])]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -3016,7 +3018,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...(l.callNotesHistory || [])]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -3069,7 +3071,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             outreachCadence: updatedCadence,
             lastContacted: timestamp
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -3099,11 +3101,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('AIVALYTICS_LEADS_DATASET', JSON.stringify(result.updatedLeads));
     const modifiedIds = new Set(Object.keys(result.previousLeadSnapshots || {}));
     const createdIds = new Set(result.createdLeads.map((l) => l.id));
-    const leadsToPersist = result.updatedLeads.filter(
-      (l) => createdIds.has(l.id) || modifiedIds.has(l.id)
-    );
-    if (leadsToPersist.length > 0) {
-      insertBulkLeadsToSupabase(leadsToPersist);
+    const leadsToInsert = result.updatedLeads.filter((l) => createdIds.has(l.id));
+    const leadsToUpdate = result.updatedLeads.filter((l) => !createdIds.has(l.id) && modifiedIds.has(l.id));
+    if (leadsToInsert.length > 0) {
+      insertBulkLeadsToSupabase(leadsToInsert);
+    }
+    if (leadsToUpdate.length > 0) {
+      updateBulkLeadsInSupabase(leadsToUpdate);
     }
 
     // Update submissions & answers
@@ -3169,7 +3173,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteBulkLeadsFromSupabase(payload.createdLeadIds);
       }
       if (revertedModified.length > 0) {
-        insertBulkLeadsToSupabase(revertedModified);
+        updateBulkLeadsInSupabase(revertedModified);
       }
       return reverted;
     });
@@ -3210,7 +3214,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const updated = prev.map((l) => {
           if (l.id === targetConflict!.contactId) {
             const resolvedLead = { ...l, [targetConflict!.fieldKey]: targetConflict!.newValue };
-            insertLeadToSupabase(resolvedLead);
+            updateLeadInSupabase(resolvedLead);
             return resolvedLead;
           }
           return l;

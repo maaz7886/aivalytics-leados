@@ -73,12 +73,12 @@ function App() {
               <Route element={<ProtectedRoute requireLeadManager />}>
                 <Route path="/inbox" element={<LeadInbox />} />
                 <Route path="/leads" element={<AllLeads />} />
-                <Route path="/import" element={<ImportCenter />} />
-                <Route path="/import-history" element={<ImportHistory />} />
               </Route>
 
               {/* Admin-only operations & system configuration */}
               <Route element={<ProtectedRoute requireAdmin />}>
+                <Route path="/import" element={<ImportCenter />} />
+                <Route path="/import-history" element={<ImportHistory />} />
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/team" element={<SalesTeam />} />
                 <Route path="/rep-activity" element={<RepActivity />} />

@@ -754,10 +754,12 @@ export default function AllLeads() {
             </div>
           )}
 
-          <Button variant="primary" size="sm" onClick={() => setIsAddLeadModalOpen(true)}>
-            <Plus className="w-3.5 h-3.5 mr-1" />
-            <span>Add lead</span>
-          </Button>
+          {isAdmin && (
+            <Button variant="primary" size="sm" onClick={() => setIsAddLeadModalOpen(true)}>
+              <Plus className="w-3.5 h-3.5 mr-1" />
+              <span>Add lead</span>
+            </Button>
+          )}
         </div>
 
         {/* ================= POPOVERS ================= */}
@@ -1105,7 +1107,7 @@ export default function AllLeads() {
                   setIsLostModalOpen(true);
                 }}
                 isAdmin={canManage}
-                onAddLeadInStage={() => setIsAddLeadModalOpen(true)}
+                onAddLeadInStage={isAdmin ? () => setIsAddLeadModalOpen(true) : undefined}
                 groupBy={(viewPrefs.groupBy as any) === 'journey' ? 'journey' : 'stage'}
               />
             </div>

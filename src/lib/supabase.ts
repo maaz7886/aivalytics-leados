@@ -396,6 +396,48 @@ export async function insertBulkLeadsToSupabase(leads: Lead[]): Promise<boolean>
   }
 }
 
+// 2c. Update Existing Lead via HTTP PATCH (never triggers INSERT RLS policy for Sales Reps)
+export async function updateLeadInSupabase(lead: Lead): Promise<boolean> {
+  if (!isSupabaseConfigured || !lead?.id) return false;
+  try {
+    const { id, ...fields } = mapLeadToDb(lead);
+    const { error } = await supabase.from('leads').update(fields).eq('id', id);
+    if (error) {
+      if (error.code === 'PGRST204') {
+        const { error: retryErr } = await supabase
+          .from('leads')
+          .update(stripJourneyColumns(fields))
+          .eq('id', id);
+        if (!retryErr) return true;
+      }
+      console.warn('Supabase Lead Update Error:', error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error('Supabase Exception on Update:', err);
+    return false;
+  }
+}
+
+// 2d. Bulk Update Existing Leads in Batches (without triggering INSERT RLS)
+export async function updateBulkLeadsInSupabase(leads: Lead[]): Promise<boolean> {
+  if (!isSupabaseConfigured || !leads || leads.length === 0) return true;
+  try {
+    const CONCURRENCY = 10;
+    let allOk = true;
+    for (let i = 0; i < leads.length; i += CONCURRENCY) {
+      const slice = leads.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(slice.map((lead) => updateLeadInSupabase(lead)));
+      if (results.some((ok) => !ok)) allOk = false;
+    }
+    return allOk;
+  } catch (err) {
+    console.error('Supabase Exception on Bulk Update:', err);
+    return false;
+  }
+}
+
 // 3. Update Lead CRM Stage in Supabase
 export async function updateLeadStageInSupabase(id: string, stage: Stage): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
