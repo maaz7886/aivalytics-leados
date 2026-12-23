@@ -4,6 +4,8 @@ import { useApp } from '../context/AppContext';
 import type { Lead, Stage } from '../types';
 import { evaluateLeadWithGrok } from '../lib/aiEngine';
 import LeadDetailModal from './LeadDetailModal';
+import { downloadIcsEvent } from '../utils/exportUtils';
+import { CORE_OFFERINGS } from '../utils/offeringTemplates';
 
 const REQUIRED_STAGES: { stage: Stage; label: string; badgeColor: string }[] = [
   { stage: 'New Lead', label: '1. New Lead', badgeColor: 'bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-200' },
@@ -63,7 +65,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
   } | null>(null);
 
   const currentProgram = programs.find((p) => p.id === programId) || programs[0];
-  const programFee = currentProgram.price || 49999;
+  const programFee = currentProgram?.price || CORE_OFFERINGS['ai-pm'].price;
 
   // Filter leads for this program
   const programLeads = leads.filter((l) => {
@@ -211,28 +213,16 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
     }
   };
 
-  // Feature 2: Export Calendar Event (.ics)
+  // Calendar Event (.ics) via shared RFC-5545 exporter
   const handleExportIcsCalendar = (lead: Lead, fDate: string) => {
-    const icsData = `BEGIN:VCALENDAR
-VERSION:2.0
-PRODID:-//Aivalytics LeadOS//EN
-BEGIN:VEVENT
-SUMMARY:Follow-up Call with ${lead.fullName} (${lead.programName})
-DESCRIPTION:Call lead ${lead.fullName} (${lead.phone}). Goal: ${lead.primaryGoal}. Role: ${lead.currentRole} at ${lead.currentCompany}.
-DTSTART:${fDate.replace(/-/g, '')}T100000Z
-DTEND:${fDate.replace(/-/g, '')}T103000Z
-STATUS:CONFIRMED
-END:VEVENT
-END:VCALENDAR`;
-
-    const blob = new Blob([icsData], { type: 'text/calendar;charset=utf-8' });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Followup_${lead.fullName.replace(/\s+/g, '_')}.ics`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const startIso = `${fDate}T10:00:00`;
+    downloadIcsEvent(`Followup_${lead.fullName.replace(/\s+/g, '_')}.ics`, {
+      uid: `followup-${lead.id}-${fDate}`,
+      title: `Follow-up Call with ${lead.fullName} (${lead.programName})`,
+      description: `Call lead ${lead.fullName} (${lead.phone}). Goal: ${lead.primaryGoal}. Role: ${lead.currentRole} at ${lead.currentCompany}.`,
+      startDateIso: startIso,
+      durationMinutes: 30
+    });
   };
 
   return (
@@ -542,7 +532,6 @@ END:VCALENDAR`;
                                   href={`tel:${lead.phone}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    logCall(lead.id, 'Connected', 'Outgoing phone call placed');
                                   }}
                                   className="text-[10px] font-black text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 mt-0.5"
                                   title={`Click to call ${lead.phone}`}
@@ -701,7 +690,7 @@ END:VCALENDAR`;
                 <label className="font-bold text-gray-800 dark:text-gray-200">Mobile Number</label>
                 <div className="col-span-2 flex items-center gap-2">
                   <div className="p-2 flex-1 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-800 font-mono text-gray-900 dark:text-gray-100">
-                    p:{activeCallLead.phone}
+                    📞 {activeCallLead.phone}
                   </div>
                   <a
                     href={`https://wa.me/${activeCallLead.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hi ${activeCallLead.fullName}, following up from Aivalytics regarding ${activeCallLead.programName}.`)}`}

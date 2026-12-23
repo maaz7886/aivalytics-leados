@@ -1,6 +1,6 @@
 // src/pages/Users.tsx
 import { useState } from 'react';
-import { useApp, adminUser } from '../context/AppContext';
+import { useApp, adminUsers } from '../context/AppContext';
 import { Button } from '../components/ui/Button';
 import {
   Plus,
@@ -16,7 +16,10 @@ export default function Users() {
   const [inviteRole, setInviteRole] = useState<'Salesperson' | 'Admin'>('Salesperson');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const allUsers = [adminUser, ...salespeople];
+  const allUsers = [
+    ...adminUsers,
+    ...salespeople.filter((s) => !adminUsers.some((a) => a.email.toLowerCase() === s.email.toLowerCase()))
+  ];
 
   const showToast = (msg: string) => {
     setToastMsg(msg);

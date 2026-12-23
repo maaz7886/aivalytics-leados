@@ -1,18 +1,12 @@
-// @ts-nocheck
-// src/components/RepLeadUploadModal.tsx
 import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppContext';
-import type { Lead, Salesperson, Stage, LeadLifecycleStage } from '../types';
+import type { Salesperson, Stage, Lead } from '../types';
+import { downloadXlsx } from '../utils/exportUtils';
 import {
   X,
   UploadCloud,
-  FileSpreadsheet,
-  CheckCircle2,
   AlertCircle,
-  FileText,
-  User,
-  Sparkles,
   ArrowRight
 } from 'lucide-react';
 import { Button } from './ui/Button';
@@ -43,7 +37,7 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
   targetRep,
   onSuccess
 }) => {
-  const { bulkAddLeads } = useApp();
+  const { ingestImportBatch, updateLeadStage, currentUser } = useApp();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [fileName, setFileName] = useState<string>('');
@@ -108,11 +102,16 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const workbook = XLSX.read(bstr, { type: 'binary', cellDates: true });
+        const buffer = evt.target?.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          setError('Unable to read spreadsheet binary buffer.');
+          setIsProcessing(false);
+          return;
+        }
+        const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: true });
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
-        const rawJson: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+        const rawJson: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '', raw: false });
 
         if (!rawJson || rawJson.length === 0) {
           setError('The uploaded spreadsheet contains no data rows.');
@@ -182,7 +181,7 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
       setIsProcessing(false);
     };
 
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const handleConfirmUpload = () => {
@@ -194,99 +193,36 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
     setIsUploading(true);
 
     const isPm = selectedProgramId === 'ai-pm';
-    const programName = isPm
-      ? 'AI-Native Project Management'
-      : '3-Day AI Builder Workshop (Free Webinar)';
+    const rawImportRows = parsedRows.map((row) => ({
+      'Full Name': row.fullName,
+      'Phone': row.phone,
+      'Email': row.email,
+      'City': row.city,
+      'Current Role': row.currentRole,
+      'Current Company': row.currentCompany,
+      'Years of Experience': row.yearsOfExperience,
+      'Primary Goal': row.primaryGoal
+    }));
 
-    const now = new Date().toISOString();
-    const todayStr = now.replace('T', ' ').substring(0, 16);
-    const tomorrowStr = new Date(Date.now() + 86400000).toISOString().substring(0, 10) + ' 10:00';
-
-    const leadsToInsert: Lead[] = parsedRows.map((row, idx) => {
-      const fitScore = Math.floor(Math.random() * 25) + 75; // 75-99
-      const intentScore = Math.floor(Math.random() * 25) + 75;
-      const leadId = `lead-upload-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`;
-
-      const leadStage: LeadLifecycleStage = selectedStage === 'New Lead' ? 'New' : 'Contacting';
-
-      return {
-        id: leadId,
-        fullName: row.fullName,
-        phone: row.phone,
-        email: row.email,
-        city: row.city,
-        state: 'State',
-        country: 'India',
-        source: 'Admin Direct Upload',
-        metaCampaign: `Assigned_Upload_${targetRep.name}_${new Date().toISOString().substring(0, 10)}`,
-        metaAdSet: fileName || 'Direct_Excel_Ingestion',
-        metaAd: 'Admin_Roster_Assignment',
-        campaignId: `cmp_upload_${Date.now()}`,
-        dateCaptured: todayStr,
-        programId: selectedProgramId,
-        programName,
-        professionalStatus: 'Working Professional',
-        currentRole: row.currentRole,
-        currentCompany: row.currentCompany,
-        industry: 'Technology',
-        yearsOfExperience: row.yearsOfExperience,
-        currentResponsibilities: `Directly assigned to ${targetRep.name} via Excel sheet "${fileName}".`,
-        currentSkillSet: ['Domain Expertise', 'Execution Management'],
-        currentAiUsageLevel: 'Intermediate',
-        primaryGoal: row.primaryGoal as any,
-        desiredRole: `Senior ${row.currentRole} (AI-Native)`,
-        expectedTimeline: 'Immediately',
-        mainChallenge: 'Wants structured hands-on agentic workflows.',
-        whyNow: `Uploaded directly by Admin for ${targetRep.name}.`,
-        expectedOutcome: 'Admissions enrollment and curriculum completion.',
-        comments: `Direct lead upload from ${fileName}. Assigned to ${targetRep.name}.`,
-        assignedSalesperson: targetRep.name,
-        assignedAt: now,
-        crmStage: selectedStage,
-        leadStage,
-        paymentState: 'Unpaid',
-        lastActivityOutcome: 'No answer',
-        leadTemperature: fitScore >= 80 ? 'Hot' : 'Warm',
-        lastContacted: 'Not Contacted',
-        nextFollowUp: tomorrowStr,
-        nextTask: {
-          id: `task-${leadId}`,
-          leadId,
-          owner: targetRep.name,
-          taskType: selectedStage === 'New Lead' ? 'Call' : 'Follow-up Call',
-          dueDateTime: tomorrowStr,
-          priority: fitScore >= 80 ? 'Critical' : 'High',
-          completionStatus: 'Pending',
-          notes: `First outreach assigned to ${targetRep.name} from ${fileName}`
-        },
-        numberOfCalls: 0,
-        numberOfFollowUps: 0,
-        paymentStatus: 'Unpaid',
-        amountPaid: 0,
-        enrollmentStatus: 'Not Enrolled',
-        fitScore,
-        intentScore,
-        priority: fitScore >= 80 ? 'P1' : 'P2',
-        qualificationStatus: 'Unqualified',
-        activities: [
-          {
-            id: `act-${leadId}-init`,
-            leadId,
-            timestamp: now,
-            type: 'System Note',
-            description: `Lead uploaded by Admin and assigned directly to ${targetRep.name}`,
-            author: 'Admin Maaz'
-          }
-        ]
-      };
+    // Deterministic scoring & dedup via unified ingestion pipeline
+    const result = ingestImportBatch(rawImportRows, {
+      source: 'CSV import',
+      sourceName: `${fileName || 'Rep Upload'} (${currentUser?.name || 'Admin'} -> ${targetRep.name})`,
+      programChoice: isPm ? 'AI-PM' : 'AI Builder',
+      assignedOwner: targetRep.name,
+      tag: `RepUpload_${targetRep.name}_${new Date().toISOString().substring(0, 10)}`
     });
 
-    // Commit to state and cloud database
-    bulkAddLeads(leadsToInsert);
+    if (selectedStage !== 'New Lead' && result?.createdLeads) {
+      result.createdLeads.forEach((created: Lead) => {
+        updateLeadStage(created.id, selectedStage);
+      });
+    }
 
     setIsUploading(false);
+    const affectedCount = result.counts.new + result.counts.updated;
     if (onSuccess) {
-      onSuccess(leadsToInsert.length, targetRep.name);
+      onSuccess(affectedCount, targetRep.name);
     }
     onClose();
   };
@@ -325,10 +261,7 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
       }
     ];
 
-    const ws = XLSX.utils.json_to_sheet(sampleData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Sample_Leads');
-    XLSX.writeFile(wb, `LeadOS_Sample_Import_Template.xlsx`);
+    downloadXlsx('LeadOS_Sample_Import_Template.xlsx', 'Sample_Leads', sampleData);
   };
 
   return (
@@ -380,7 +313,7 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
                 className="w-full h-8 text-[12px] bg-white border border-[#E6E6E3] rounded-md px-2 font-medium text-[#1F1F1D] outline-none focus:border-[#3B4BDB]"
               >
                 {repPrograms.includes('ai-pm') && (
-                  <option value="ai-pm">AI-Native Project Management (₹49,999)</option>
+                  <option value="ai-pm">AI-Native Project Management (₹35,000)</option>
                 )}
                 {repPrograms.includes('ai-builder') && (
                   <option value="ai-builder">3-Day AI Builder Workshop / Free Webinar (₹6,999)</option>
@@ -400,10 +333,9 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
                 onChange={(e) => setSelectedStage(e.target.value as Stage)}
                 className="w-full h-8 text-[12px] bg-white border border-[#E6E6E3] rounded-md px-2 font-medium text-[#1F1F1D] outline-none focus:border-[#3B4BDB]"
               >
-                <option value="New Lead">New Lead (SLA &lt;15m)</option>
-                <option value="Attempted Contact">Attempted Contact (1st Call)</option>
-                <option value="Connected">Connected</option>
-                <option value="Demo Session Scheduled">Webinar / Demo Scheduled</option>
+                <option value="New Lead">New Lead (Call &lt;5m)</option>
+                <option value="Contacted">Contacted</option>
+                <option value="Qualified">Qualified</option>
               </select>
             </div>
           </div>
@@ -426,7 +358,7 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
               <UploadCloud className="w-6 h-6" />
             </div>
             <div className="text-[14px] font-semibold text-[#1F1F1D]">
-              {fileName ? fileName : 'Click or drag Excel / CSV file here'}
+              {isProcessing ? 'Parsing spreadsheet...' : fileName || 'Click or drag Excel / CSV file here'}
             </div>
             <p className="text-[12px] text-[#6B6B66] mt-1 max-w-sm mx-auto">
               Supports .xlsx, .xls, and .csv files. Headers like Name, Phone, Email, Role, Company are automatically recognized.

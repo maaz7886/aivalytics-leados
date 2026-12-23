@@ -5,6 +5,7 @@ import {
   ALLOWED_FORM_IDS,
   fetchMetaLeadById,
   getFormSchema,
+  redactSyncErrorMessage,
   upsertMetaLead,
   verifyMetaSignature
 } from './_lib/metaLeadService.js';
@@ -64,8 +65,13 @@ export default async function handler(req, res) {
         return res.status(401).json({ error: 'Unauthorized: Invalid X-Hub-Signature-256.' });
       }
 
-      const payload = JSON.parse(rawBody.toString('utf8'));
-      if (payload.object !== 'page') {
+      let payload;
+      try {
+        payload = JSON.parse(rawBody.toString('utf8'));
+      } catch {
+        return res.status(400).json({ error: 'Invalid JSON payload.' });
+      }
+      if (!payload || payload.object !== 'page') {
         return res.status(200).json({ status: 'IGNORED_NON_PAGE_EVENT' });
       }
 
@@ -113,7 +119,9 @@ export default async function handler(req, res) {
       });
     } catch (err) {
       console.error('[meta-webhook] Error processing webhook:', err);
-      return res.status(500).json({ error: err.message || 'Internal Server Error' });
+      return res.status(500).json({
+        error: redactSyncErrorMessage(err?.message) || 'Internal Server Error'
+      });
     }
   }
 

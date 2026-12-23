@@ -48,7 +48,7 @@ interface KanbanViewProps {
   leads: Lead[];
   onOpenLead: (lead: Lead) => void;
   onUpdateStage: (leadId: string, targetStage: Stage) => void;
-  onRequestLostReason: (lead: Lead) => void;
+  onRequestLostReason: (lead: Lead, exitMode?: 'Disqualified' | 'Nurture') => void;
   isAdmin?: boolean;
   onAddLeadInStage?: (stage: Stage) => void;
   groupBy?: 'stage' | 'journey';
@@ -96,7 +96,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
         : (col as Stage);
 
     if (targetStage === 'Lost' || targetStage === 'Unqualified' || targetStage === 'Nurture') {
-      onRequestLostReason(lead);
+      onRequestLostReason(lead, targetStage === 'Nurture' ? 'Nurture' : 'Disqualified');
       return;
     }
 

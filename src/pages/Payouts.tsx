@@ -3,16 +3,23 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Button } from '../components/ui/Button';
+import { downloadCsv, downloadPdfReport } from '../utils/exportUtils';
+import { CORE_OFFERINGS } from '../utils/offeringTemplates';
 import {
   Download,
+  FileText,
   CheckCircle2
 } from 'lucide-react';
 
 export default function Payouts() {
-  const { salespeople, allLeads, leads } = useApp();
+  const { salespeople, allLeads, leads, programs } = useApp();
   const navigate = useNavigate();
   const leadsPool = allLeads && allLeads.length > 0 ? allLeads : leads;
-  const [selectedCycle] = useState('Current Cycle (November 2026)');
+  const currentMonthLabel = new Date().toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric'
+  });
+  const [selectedCycle] = useState(`Current Cycle (${currentMonthLabel})`);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -20,9 +27,13 @@ export default function Payouts() {
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Commission rule rates
-  const COMMISSION_WORKSHOP = 500; // AI Builder Workshop (₹6,999)
-  const COMMISSION_AIPM = 5000;    // AI-PM Program (₹49,999)
+  // Commission rule rates derived from active catalog pricing (10% of AI-PM fee)
+  const aiPmProgram = programs.find((p) => p.id === 'ai-pm');
+  const aiBuilderProgram = programs.find((p) => p.id === 'workshop-3day' || p.id === 'ai-builder');
+  const aiPmFee = aiPmProgram?.price ?? CORE_OFFERINGS['ai-pm'].price;
+  const aiBuilderFee = aiBuilderProgram?.price ?? CORE_OFFERINGS['workshop-3day'].price;
+  const COMMISSION_WORKSHOP = 500;
+  const COMMISSION_AIPM = Math.round(aiPmFee * 0.1);
 
   // Calculate per rep earnings
   const repPayouts = salespeople.map((rep) => {
@@ -66,20 +77,46 @@ export default function Payouts() {
   const eligibleRepsCount = repPayouts.filter((r) => r.totalEarnings > 0).length;
 
   const handleExportCSV = () => {
-    const headers = 'Salesperson,Email,AI Builder Count,AI-PM Count,Total Enrollments,Total Commission (INR),Status\n';
-    const rows = repPayouts
-      .map(
-        (r) =>
-          `"${r.rep.name}","${r.rep.email}",${r.workshopCount},${r.aiPmCount},${r.totalConverted},${r.totalEarnings},"${r.status}"`
-      )
-      .join('\n');
-    const blob = new Blob([headers + rows], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `leados_payouts_nov2026.csv`;
-    a.click();
+    const slug = new Date().toISOString().slice(0, 7);
+    downloadCsv(
+      `leados_payouts_${slug}.csv`,
+      ['Salesperson', 'Email', 'AI Builder Count', 'AI-PM Count', 'Total Enrollments', 'Total Commission (INR)', 'Status'],
+      repPayouts.map((r) => [
+        r.rep.name,
+        r.rep.email,
+        r.workshopCount,
+        r.aiPmCount,
+        r.totalConverted,
+        r.totalEarnings,
+        r.status
+      ])
+    );
     showToast('Exported payout statement to CSV');
+  };
+
+  const handleExportPDF = () => {
+    const slug = new Date().toISOString().slice(0, 7);
+    downloadPdfReport(`leados_payouts_${slug}.pdf`, {
+      title: 'AIValytics LeadOS - Commissions & Payouts Statement',
+      subtitle: `${selectedCycle} | Grand Total: INR ${grandTotalPayouts.toLocaleString('en-IN')} across ${eligibleRepsCount} reps`,
+      sections: [
+        {
+          heading: 'Commission Structure',
+          lines: [
+            `AI Native Builder (INR ${aiBuilderFee.toLocaleString('en-IN')}): INR ${COMMISSION_WORKSHOP.toLocaleString('en-IN')} per enrollment`,
+            `AI Native PM (INR ${aiPmFee.toLocaleString('en-IN')}): INR ${COMMISSION_AIPM.toLocaleString('en-IN')} per enrollment (10%)`
+          ]
+        },
+        {
+          heading: 'Representative Breakdown',
+          lines: repPayouts.map(
+            (r) =>
+              `${r.rep.name} (${r.rep.email}): AI-PM=${r.aiPmCount}, Builder=${r.workshopCount}, Total Enrolled=${r.totalConverted}, Commission=INR ${r.totalEarnings.toLocaleString('en-IN')} [${r.status}]`
+          )
+        }
+      ]
+    });
+    showToast('Exported payout statement to PDF');
   };
 
   return (
@@ -104,19 +141,30 @@ export default function Payouts() {
             </span>
           </div>
           <p className="text-[13px] text-[#6B6B66] mt-0.5">
-            Automated admission commission tracking: ₹500 per AI Builder enrollment + ₹5,000 per AI-PM enrollment.
+            Automated admission commission tracking: ₹{COMMISSION_WORKSHOP.toLocaleString('en-IN')} per AI Builder enrollment + ₹{COMMISSION_AIPM.toLocaleString('en-IN')} per AI-PM enrollment.
           </p>
         </div>
 
-        <Button
-          variant="secondary"
-          size="md"
-          onClick={handleExportCSV}
-          className="flex items-center gap-1.5 text-[13px]"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Export Payout Statement</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={handleExportCSV}
+            className="flex items-center gap-1.5 text-[13px]"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={handleExportPDF}
+            className="flex items-center gap-1.5 text-[13px]"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </Button>
+        </div>
       </div>
 
       {/* 3 Summary Cards */}
@@ -177,10 +225,10 @@ export default function Payouts() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           <div className="p-3 bg-white border border-[#E6E6E3] rounded-md text-[12px] space-y-1">
             <div className="font-medium text-[#1F1F1D]">
-              AI Native Builder Program (₹6,999)
+              AI Native Builder Program (₹{aiBuilderFee.toLocaleString('en-IN')})
             </div>
             <div className="text-[#17673A] font-semibold tabular-nums font-mono">
-              ₹500 Commission / Enrollment
+              ₹{COMMISSION_WORKSHOP.toLocaleString('en-IN')} Commission / Enrollment
             </div>
             <p className="text-[11px] text-[#6B6B66]">
               Payable upon completed student payment or confirmed workshop entry.
@@ -189,10 +237,10 @@ export default function Payouts() {
 
           <div className="p-3 bg-white border border-[#E6E6E3] rounded-md text-[12px] space-y-1">
             <div className="font-medium text-[#1F1F1D]">
-              AI Native Project Management Program (₹49,999)
+              AI Native Project Management Program (₹{aiPmFee.toLocaleString('en-IN')})
             </div>
             <div className="text-[#17673A] font-semibold tabular-nums font-mono">
-              ₹5,000 Commission / Enrollment (10%)
+              ₹{COMMISSION_AIPM.toLocaleString('en-IN')} Commission / Enrollment (10%)
             </div>
             <p className="text-[11px] text-[#6B6B66]">
               Payable upon full payment or first EMI installment receipt.

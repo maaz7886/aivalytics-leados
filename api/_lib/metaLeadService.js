@@ -393,11 +393,15 @@ const SYNC_ERROR_MESSAGE_LIMIT = 300;
  */
 export function redactSyncErrorMessage(message) {
   let text = String(message || 'Unknown error');
+  if (/^\s*<(?:!doctype|html)\b/i.test(text)) {
+    return 'Upstream service returned an HTML error response.';
+  }
   const secrets = [
     process.env.META_ACCESS_TOKEN,
     process.env.META_APP_SECRET,
     process.env.META_WEBHOOK_VERIFY_TOKEN,
     process.env.CRON_SECRET,
+    process.env.LEADOS_SYNC_API_KEY,
     process.env.SUPABASE_SERVICE_ROLE_KEY,
     process.env.SUPABASE_ANON_KEY,
     process.env.VITE_SUPABASE_ANON_KEY
@@ -408,7 +412,7 @@ export function redactSyncErrorMessage(message) {
   }
 
   return text
-    .replace(/access_token=[^&\s]+/gi, 'access_token=[redacted]')
+    .replace(/(?:access_token|apikey|api_key|x-api-key)=[^&\s]+/gi, 'token=[redacted]')
     .replace(/bearer\s+\S+/gi, 'Bearer [redacted]')
     .slice(0, SYNC_ERROR_MESSAGE_LIMIT);
 }
@@ -439,11 +443,22 @@ export async function upsertMetaLead(rawLead, schema) {
   const fitScore = qual.isQualified === true ? 92 : qual.isQualified === false ? 55 : 80;
   const temperature = qual.isQualified === true ? 'Hot' : qual.isQualified === false ? 'Cold' : 'Warm';
 
+  const createdMs = Date.parse(createdTime);
+  const firstCallDueIso = new Date(
+    (Number.isFinite(createdMs) ? createdMs : Date.now()) + 5 * 60_000
+  ).toISOString();
+
   const row = {
     id: `meta-lead-${metaLeadId}`,
     meta_lead_id: metaLeadId,
     created_at: createdTime,
     date_captured: createdTime,
+    journey_entered_at: createdTime,
+    next_step: 'First call',
+    next_step_at: firstCallDueIso,
+    next_step_type: 'Call',
+    next_task: 'First call',
+    next_follow_up: firstCallDueIso.slice(0, 10),
     full_name: extracted.fullName,
     email: extracted.email,
     phone: extracted.phone,

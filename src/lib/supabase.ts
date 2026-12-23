@@ -298,23 +298,33 @@ export function mapDbToLead(d: any): Lead {
   };
 }
 
-// 1. Fetch All Leads from Supabase PostgreSQL
+// 1. Fetch All Leads from Supabase PostgreSQL (paginated past PostgREST 1,000-row cap)
 export async function fetchLeadsFromSupabase(): Promise<Lead[] | null> {
   if (!isSupabaseConfigured) return null;
   try {
-    const { data, error } = await supabase
-      .from('leads')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const PAGE_SIZE = 1000;
+    const allRows: any[] = [];
+    let from = 0;
 
-    if (error) {
-      console.warn('Supabase fetch error:', error);
-      return null;
+    while (true) {
+      const { data, error } = await supabase
+        .from('leads')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error) {
+        console.warn('Supabase fetch error:', error);
+        return from === 0 ? null : allRows.map(mapDbToLead);
+      }
+
+      if (!data || data.length === 0) break;
+      allRows.push(...data);
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
     }
 
-    if (!data) return null;
-
-    return data.map(mapDbToLead);
+    return allRows.map(mapDbToLead);
   } catch (err) {
     console.error('Supabase Exception:', err);
     return null;
@@ -369,6 +379,12 @@ export async function insertBulkLeadsToSupabase(leads: Lead[]): Promise<boolean>
       const chunk = mapped.slice(i, i + BATCH_SIZE);
       const { error } = await supabase.from('leads').upsert(chunk);
       if (error) {
+        if (error.code === 'PGRST204') {
+          const { error: retryErr } = await supabase
+            .from('leads')
+            .upsert(chunk.map(stripJourneyColumns));
+          if (!retryErr) continue;
+        }
         console.warn('Supabase Bulk Insert Chunk Error:', error);
         return false;
       }
@@ -376,6 +392,48 @@ export async function insertBulkLeadsToSupabase(leads: Lead[]): Promise<boolean>
     return true;
   } catch (err) {
     console.error('Supabase Exception on Bulk Insert:', err);
+    return false;
+  }
+}
+
+// 2c. Update Existing Lead via HTTP PATCH (never triggers INSERT RLS policy for Sales Reps)
+export async function updateLeadInSupabase(lead: Lead): Promise<boolean> {
+  if (!isSupabaseConfigured || !lead?.id) return false;
+  try {
+    const { id, ...fields } = mapLeadToDb(lead);
+    const { error } = await supabase.from('leads').update(fields).eq('id', id);
+    if (error) {
+      if (error.code === 'PGRST204') {
+        const { error: retryErr } = await supabase
+          .from('leads')
+          .update(stripJourneyColumns(fields))
+          .eq('id', id);
+        if (!retryErr) return true;
+      }
+      console.warn('Supabase Lead Update Error:', error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error('Supabase Exception on Update:', err);
+    return false;
+  }
+}
+
+// 2d. Bulk Update Existing Leads in Batches (without triggering INSERT RLS)
+export async function updateBulkLeadsInSupabase(leads: Lead[]): Promise<boolean> {
+  if (!isSupabaseConfigured || !leads || leads.length === 0) return true;
+  try {
+    const CONCURRENCY = 10;
+    let allOk = true;
+    for (let i = 0; i < leads.length; i += CONCURRENCY) {
+      const slice = leads.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(slice.map((lead) => updateLeadInSupabase(lead)));
+      if (results.some((ok) => !ok)) allOk = false;
+    }
+    return allOk;
+  } catch (err) {
+    console.error('Supabase Exception on Bulk Update:', err);
     return false;
   }
 }
@@ -400,36 +458,79 @@ export async function updateLeadStageInSupabase(id: string, stage: Stage): Promi
   }
 }
 
+export interface DeleteLeadsResult {
+  success: boolean;
+  deletedIds: string[];
+  error?: string;
+}
+
 // 3b. Delete Lead from Supabase
 export async function deleteLeadFromSupabase(id: string): Promise<boolean> {
-  if (!isSupabaseConfigured) return false;
+  const result = await deleteLeadsWithResultFromSupabase([id]);
+  return result.success;
+}
+
+// 3c. Bulk Delete Leads from Supabase in safe URL-sized batches with RLS verification
+export async function deleteLeadsWithResultFromSupabase(ids: string[]): Promise<DeleteLeadsResult> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (!isSupabaseConfigured || uniqueIds.length === 0) {
+    return { success: false, deletedIds: [], error: 'No lead IDs provided.' };
+  }
+
+  const deletedIds: string[] = [];
+  const BATCH_SIZE = 50;
+
   try {
-    const { error } = await supabase.from('leads').delete().eq('id', id);
-    if (error) {
-      console.warn('Supabase Delete Lead Error:', error);
-      return false;
+    for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+      const chunk = uniqueIds.slice(i, i + BATCH_SIZE);
+      const { data, error } = await supabase
+        .from('leads')
+        .delete()
+        .in('id', chunk)
+        .select('id');
+
+      if (error) {
+        console.warn('Supabase Bulk Delete Error:', error);
+        return { success: false, deletedIds, error: error.message };
+      }
+
+      const chunkDeleted = (data || []).map((row: any) => row.id);
+      deletedIds.push(...chunkDeleted);
+
+      // PostgREST returns 0 deleted rows without error when RLS blocks DELETE
+      if (chunkDeleted.length < chunk.length) {
+        const { data: remaining, error: checkErr } = await supabase
+          .from('leads')
+          .select('id')
+          .in('id', chunk);
+
+        if (checkErr) {
+          return { success: false, deletedIds, error: checkErr.message };
+        }
+        if (remaining && remaining.length > 0) {
+          return {
+            success: false,
+            deletedIds,
+            error: 'Delete was blocked by database permissions (Admin role required).'
+          };
+        }
+      }
     }
-    return true;
-  } catch (err) {
-    console.error('Supabase Exception on Delete Lead:', err);
-    return false;
+
+    return { success: true, deletedIds };
+  } catch (err: any) {
+    console.error('Supabase Exception on Bulk Delete:', err);
+    return {
+      success: false,
+      deletedIds,
+      error: err?.message || 'Unexpected error while deleting leads.'
+    };
   }
 }
 
-// 3c. Bulk Delete Leads from Supabase
 export async function deleteBulkLeadsFromSupabase(ids: string[]): Promise<boolean> {
-  if (!isSupabaseConfigured || ids.length === 0) return false;
-  try {
-    const { error } = await supabase.from('leads').delete().in('id', ids);
-    if (error) {
-      console.warn('Supabase Bulk Delete Error:', error);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error('Supabase Exception on Bulk Delete:', err);
-    return false;
-  }
+  const result = await deleteLeadsWithResultFromSupabase(ids);
+  return result.success;
 }
 
 // 4. Fetch Programs Catalog from Supabase
@@ -570,7 +671,7 @@ export async function insertTimelineEventToDb(event: {
   performedByName: string;
   details?: Record<string, any>;
 }): Promise<boolean> {
-  if (!isSupabaseConfigured) return false;
+  if (!isSupabaseConfigured || !event?.leadId) return false;
   try {
     const payload = {
       id: event.id || `evt-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -583,14 +684,17 @@ export async function insertTimelineEventToDb(event: {
     };
     const { error } = await supabase.from('lead_timeline').insert(payload);
     if (error) {
-      // Table may not exist yet or fallback to lead_activities
+      const fallbackDesc =
+        event.details?.description ||
+        event.details?.title ||
+        `${payload.performed_by_name}: ${event.eventType}`;
       await supabase.from('lead_activities').insert({
         id: payload.id,
         lead_id: payload.lead_id,
         activity_type: payload.event_type,
-        description: `${payload.performed_by_name}: ${event.eventType}`,
-        metadata: payload.details
-      }).catch(() => {});
+        description: fallbackDesc,
+        metadata: { ...payload.details, performedByName: payload.performed_by_name }
+      });
     }
     return true;
   } catch {
@@ -600,14 +704,31 @@ export async function insertTimelineEventToDb(event: {
 
 // 10. Fetch Timeline Events for a Lead
 export async function fetchTimelineForLead(leadId: string) {
-  if (!isSupabaseConfigured) return [];
+  if (!isSupabaseConfigured || !leadId) return [];
+  const normalizeRows = (rows: any[]) =>
+    rows.map((r: any) => {
+      const evType = String(r.event_type || r.activity_type || r.eventType || 'note_added');
+      const details = r.details || r.metadata || {};
+      return {
+        id: r.id,
+        leadId: r.lead_id || r.leadId || leadId,
+        eventType: evType,
+        title: details?.title || r.title || evType.replace(/_/g, ' '),
+        description: details?.description || r.description || '',
+        performedBy: r.performed_by || r.performedBy || 'System',
+        performedByName: r.performed_by_name || r.performedByName || details?.performedByName || 'System',
+        details,
+        createdAt: r.created_at || r.createdAt || new Date().toISOString()
+      };
+    });
+
   try {
     const { data, error } = await supabase
       .from('lead_timeline')
       .select('*')
       .eq('lead_id', leadId)
       .order('created_at', { ascending: false });
-    if (!error && data) return data;
+    if (!error && data) return normalizeRows(data);
 
     // Fallback to lead_activities if lead_timeline is not yet populated
     const fallback = await supabase
@@ -615,7 +736,7 @@ export async function fetchTimelineForLead(leadId: string) {
       .select('*')
       .eq('lead_id', leadId)
       .order('created_at', { ascending: false });
-    return fallback.data || [];
+    return normalizeRows(fallback.data || []);
   } catch {
     return [];
   }
@@ -690,12 +811,21 @@ export async function insertStageHistoryToDb(entry: {
 export async function fetchSyncLogsFromDb() {
   if (!isSupabaseConfigured) return [];
   try {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('integration_sync_logs')
       .select('*')
       .order('created_at', { ascending: false })
       .limit(50);
-    return data || [];
+    if (error || !data) return [];
+    return data.map((row: any) => ({
+      id: row.id,
+      source: row.source || 'Google Sheet',
+      leadsCount: Number(row.leads_count ?? row.leadsCount ?? 0),
+      successCount: Number(row.success_count ?? row.successCount ?? 0),
+      errorCount: Number(row.error_count ?? row.errorCount ?? 0),
+      errors: Array.isArray(row.errors) ? row.errors : [],
+      createdAt: row.created_at || row.createdAt || new Date().toISOString()
+    }));
   } catch {
     return [];
   }

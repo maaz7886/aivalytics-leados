@@ -7,7 +7,7 @@ import { SidePanel } from '../components/ui/SidePanel';
 import { LeadPanel } from '../components/LeadPanel';
 import { CallingMode } from '../components/CallingMode';
 import { KanbanView } from '../components/ui/KanbanView';
-import { LostReasonModal } from '../components/LostReasonModal';
+import { ExitReasonModal, type ExitMode } from '../components/LostReasonModal';
 import { StageChip } from '../components/ui/StageChip';
 import { TempTag } from '../components/ui/TempTag';
 import { Button } from '../components/ui/Button';
@@ -48,15 +48,17 @@ export default function SalespersonWorkspace() {
     allLeads,
     callActivities,
     currentUser,
-    logCall,
     recordActivity,
-    updateLeadStage,
-    updateLead
+    recordJourneyEvent,
+    logCall,
+    programs,
+    updateLeadStage
   } = useApp();
 
   const rep =
-    salespeople.find((s) => s.id === repId) ||
-    (currentUser?.role === 'Salesperson' ? currentUser : salespeople[0]) || {
+    (currentUser?.role === 'Salesperson'
+      ? currentUser
+      : salespeople.find((s) => s.id === repId) || salespeople[0]) || {
       id: 'rep-default',
       name: 'Sales Rep',
       title: 'Senior Admissions Specialist',
@@ -81,8 +83,9 @@ export default function SalespersonWorkspace() {
   const [stageFilter, setStageFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Lost Reason modal state (for Kanban drag-to-Lost)
+  // Exit / Lost / Nurture modal state (for Kanban drag)
   const [lostTargetLead, setLostTargetLead] = useState<Lead | null>(null);
+  const [exitModalMode, setExitModalMode] = useState<ExitMode>('Disqualified');
   const [isLostModalOpen, setIsLostModalOpen] = useState(false);
 
   // Side Panel state
@@ -133,30 +136,16 @@ export default function SalespersonWorkspace() {
   // --- 5 ACTION QUEUES (Exact Playbook Structure) ---
   // 1. Overdue Follow-ups (SLA breach risk · Clear first thing in the morning)
   const overdueQueue = repLeads.filter((l) => {
-    if (
-      l.crmStage === 'Not Interested' ||
-      l.crmStage === 'Unqualified' ||
-      l.crmStage === 'Converted' ||
-      l.leadStage === 'Closed Lost'
-    )
-      return false;
-    const taskOverdue =
-      l.nextTask &&
-      !l.nextTask.completionStatus?.toLowerCase().includes('complete') &&
-      l.nextTask.dueDateTime?.substring(0, 10) < todayStr;
-    const followUpOverdue = l.nextFollowUp && l.nextFollowUp.substring(0, 10) < todayStr;
-    return Boolean(taskOverdue || followUpOverdue);
+    if (isJourneyExited(l)) return false;
+    const due = l.nextStepAt || l.nextTask?.dueDateTime || l.nextFollowUp || '';
+    if (!due) return false;
+    const parsedDue = new Date(due);
+    return !Number.isNaN(parsedDue.getTime()) && parsedDue.getTime() < Date.now();
   });
 
   // 2. Hot Leads (High-priority leads with strong fit scores & purchase intent)
   const hotLeadsQueue = repLeads.filter((l) => {
-    if (
-      l.crmStage === 'Not Interested' ||
-      l.crmStage === 'Unqualified' ||
-      l.crmStage === 'Converted' ||
-      l.leadStage === 'Closed Lost'
-    )
-      return false;
+    if (isJourneyExited(l)) return false;
     if (overdueQueue.some((o) => o.id === l.id)) return false;
     const isHot = l.leadTemperature === 'Hot';
     const isHighFit = (l.fitScore || 0) >= 80;
@@ -166,13 +155,7 @@ export default function SalespersonWorkspace() {
 
   // 3. New Leads (Fresh inbound form submissions · Contact as soon as they arrive)
   const newLeadsQueue = repLeads.filter((l) => {
-    if (
-      l.crmStage === 'Not Interested' ||
-      l.crmStage === 'Unqualified' ||
-      l.crmStage === 'Converted' ||
-      l.leadStage === 'Closed Lost'
-    )
-      return false;
+    if (isJourneyExited(l)) return false;
     if (overdueQueue.some((o) => o.id === l.id)) return false;
     if (hotLeadsQueue.some((o) => o.id === l.id)) return false;
     const calls = l.numberOfCalls || 0;
@@ -183,33 +166,22 @@ export default function SalespersonWorkspace() {
 
   // 4. Today's Callbacks (Dial at candidate's requested time)
   const todayCallbacksQueue = repLeads.filter((l) => {
-    if (
-      l.crmStage === 'Not Interested' ||
-      l.crmStage === 'Unqualified' ||
-      l.crmStage === 'Converted' ||
-      l.leadStage === 'Closed Lost'
-    )
-      return false;
+    if (isJourneyExited(l)) return false;
     if (overdueQueue.some((o) => o.id === l.id)) return false;
     if (hotLeadsQueue.some((o) => o.id === l.id)) return false;
     if (newLeadsQueue.some((o) => o.id === l.id)) return false;
+    const isTodayStep = l.nextStepAt && l.nextStepAt.substring(0, 10) === todayStr;
     const isTodayTask =
       l.nextTask &&
       !l.nextTask.completionStatus?.toLowerCase().includes('complete') &&
       l.nextTask.dueDateTime?.substring(0, 10) === todayStr;
     const isTodayFollowUp = l.nextFollowUp && l.nextFollowUp.substring(0, 10) === todayStr;
-    return Boolean(isTodayTask || isTodayFollowUp);
+    return Boolean(isTodayStep || isTodayTask || isTodayFollowUp);
   });
 
   // 5. Payment Pending (Check on candidates with active payment links)
   const paymentPendingQueue = repLeads.filter((l) => {
-    if (
-      l.crmStage === 'Not Interested' ||
-      l.crmStage === 'Unqualified' ||
-      l.crmStage === 'Converted' ||
-      l.leadStage === 'Closed Lost'
-    )
-      return false;
+    if (isJourneyExited(l)) return false;
     if (overdueQueue.some((o) => o.id === l.id)) return false;
     if (hotLeadsQueue.some((o) => o.id === l.id)) return false;
     if (newLeadsQueue.some((o) => o.id === l.id)) return false;
@@ -272,9 +244,12 @@ export default function SalespersonWorkspace() {
   const enrolledLeads = repLeads.filter(
     (l) => l.crmStage === 'Converted' || l.paymentStatus === 'Paid' || l.paymentState === 'Paid in full'
   );
+  const aiPmFee = programs.find((p) => p.id === 'ai-pm')?.price ?? 35000;
   const enrolledValue = enrolledLeads.reduce((acc, l) => {
+    const paid = Number(l.amountPaid || 0);
+    if (paid > 0) return acc + paid;
     const isAiPm = (l.programName || '').toLowerCase().includes('pm');
-    return acc + (isAiPm ? 49999 : 6999);
+    return acc + (isAiPm ? aiPmFee : 6999);
   }, 0);
 
   // Filtered assigned leads for Tab 2
@@ -322,21 +297,40 @@ export default function SalespersonWorkspace() {
 
     const dueDateTime = terminal ? '' : `${nextTaskDate} ${nextTaskTime || '11:00'}`;
 
-    recordActivity(
-      quickLogModalLead.id,
-      'Call',
-      quickLogOutcome as ActivityOutcome,
-      quickLogNotes || `Outreach logged by ${rep.name}`,
-      !terminal
-        ? {
-            taskType: nextTaskType,
-            dueDateTime,
-            notes: nextTaskInstructions || `${nextTaskType} scheduled by ${rep.name}`
-          }
-        : undefined
-    );
-
-    logCall(quickLogModalLead.id, quickLogOutcome, quickLogNotes || 'Call logged');
+    if (terminal) {
+      logCall(
+        quickLogModalLead.id,
+        quickLogOutcome,
+        quickLogNotes || `Outreach logged by ${rep.name}`,
+        undefined,
+        undefined,
+        {
+          crmStage: quickLogOutcome === 'Not Interested' ? 'Nurture' : 'Unqualified',
+          exitReason: quickLogOutcome === 'Not Interested' ? 'Not now — timing' : 'No need',
+          exitNote: quickLogNotes || `Marked ${quickLogOutcome} in Quick Log`,
+          exitedAt: new Date().toISOString(),
+          nextStep: undefined,
+          nextStepAt: undefined,
+          nextStepType: undefined
+        },
+        {
+          eventType: 'journey_exited',
+          details: { exitType: quickLogOutcome === 'Not Interested' ? 'Nurture' : 'Disqualified', reason: quickLogOutcome }
+        }
+      );
+    } else {
+      recordActivity(
+        quickLogModalLead.id,
+        'Call',
+        quickLogOutcome as ActivityOutcome,
+        quickLogNotes || `Outreach logged by ${rep.name}`,
+        {
+          taskType: nextTaskType,
+          dueDateTime,
+          notes: nextTaskInstructions || `${nextTaskType} scheduled by ${rep.name}`
+        }
+      );
+    }
 
     showToast(`Activity and Next Task logged for ${quickLogModalLead.fullName}`);
     setQuickLogModalLead(null);
@@ -462,8 +456,7 @@ export default function SalespersonWorkspace() {
             <a
               href={`tel:${lead.phone}`}
               onClick={() => {
-                logCall(lead.id, 'Connected', 'Direct queue call');
-                showToast(`Dialing ${lead.fullName}...`);
+                showToast(`Dialing ${lead.fullName} — log outcome in Lead Journey after call.`);
               }}
               className="font-medium text-[#1F1F1D] hover:text-[#3B4BDB] flex items-center gap-1 tabular-nums font-mono"
             >
@@ -1098,10 +1091,12 @@ export default function SalespersonWorkspace() {
         <div className="bg-white border border-[#E6E6E3] rounded-lg overflow-hidden h-[calc(100vh-310px)] min-h-[540px]">
           <KanbanView
             leads={repLeads}
+            groupBy="journey"
             onOpenLead={handleOpenLeadPanel}
             onUpdateStage={(id, stage) => updateLeadStage(id, stage)}
-            onRequestLostReason={(lead) => {
+            onRequestLostReason={(lead, mode) => {
               setLostTargetLead(lead);
+              setExitModalMode(mode || 'Disqualified');
               setIsLostModalOpen(true);
             }}
             isAdmin={currentUser?.role === 'Admin'}
@@ -1180,21 +1175,36 @@ export default function SalespersonWorkspace() {
         />
       </SidePanel>
 
-      {/* Lost Reason Modal (triggered when dragging Kanban card to Lost) */}
-      <LostReasonModal
+      {/* Exit / Lost Reason Modal (triggered when dragging Kanban card to Disqualified or Nurture) */}
+      <ExitReasonModal
         isOpen={isLostModalOpen}
+        mode={exitModalMode}
         leadName={lostTargetLead?.fullName || 'Candidate'}
         onClose={() => {
           setIsLostModalOpen(false);
           setLostTargetLead(null);
         }}
-        onConfirm={(reason, notes) => {
+        onConfirm={(reason, notes, revisitDate) => {
           if (lostTargetLead) {
-            updateLead(lostTargetLead.id, {
-              crmStage: 'Lost',
-              objection: reason,
-              comments: (lostTargetLead.comments ? `${lostTargetLead.comments}\n` : '') + `[Lost Reason: ${reason}] ${notes || ''}`
-            });
+            const isNurture = exitModalMode === 'Nurture';
+            recordJourneyEvent(
+              lostTargetLead.id,
+              'journey_exited',
+              { exitType: exitModalMode, reason, notes, revisitDate },
+              {
+                crmStage: isNurture ? 'Nurture' : 'Unqualified',
+                exitReason: reason,
+                exitNote: notes || '',
+                exitedAt: new Date().toISOString(),
+                objection: reason,
+                ...(isNurture && revisitDate ? { nurtureRevisitAt: revisitDate } : {}),
+                nextStep: undefined,
+                nextStepAt: undefined,
+                nextStepType: undefined,
+                nextTask: undefined,
+                nextFollowUp: undefined
+              }
+            );
           }
           setIsLostModalOpen(false);
           setLostTargetLead(null);
