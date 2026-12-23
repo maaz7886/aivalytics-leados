@@ -39,7 +39,7 @@ import {
   insertBulkLeadsToSupabase,
   insertLeadToSupabase,
   updateLeadStageInSupabase,
-  deleteLeadFromSupabase,
+  deleteLeadsWithResultFromSupabase,
   deleteBulkLeadsFromSupabase,
   fetchProgramsFromSupabase,
   upsertProgramInSupabase,
@@ -1274,8 +1274,8 @@ interface AppContextType {
   updateLead: (id: string, updates: Partial<Lead>) => void;
   bulkAddLeads: (leads: Lead[]) => void;
   updateLeadStage: (id: string, stage: Stage) => void;
-  deleteLead: (id: string) => void;
-  deleteBulkLeads: (ids: string[]) => void;
+  deleteLead: (id: string) => Promise<{ success: boolean; deletedCount: number; error?: string }>;
+  deleteBulkLeads: (ids: string[]) => Promise<{ success: boolean; deletedCount: number; error?: string }>;
   bulkUpdateStage: (ids: string[], stage: Stage) => void;
   addCallNote: (leadId: string, rawNotes: string) => void;
   updateLeadFollowUp: (leadId: string, stage: Stage, nextFollowUpDate: string, note?: string) => void;
@@ -2058,14 +2058,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteLead = (id: string) => {
-    setMasterLeads((prev) => prev.filter((l) => l.id !== id));
-    deleteLeadFromSupabase(id);
+  const deleteBulkLeads = async (ids: string[]): Promise<{ success: boolean; deletedCount: number; error?: string }> => {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { success: true, deletedCount: 0 };
+    }
+
+    const result = await deleteLeadsWithResultFromSupabase(uniqueIds);
+    const idsToRemove = new Set(result.success ? uniqueIds : result.deletedIds);
+
+    if (idsToRemove.size > 0) {
+      setMasterLeads((prev) => prev.filter((l) => !idsToRemove.has(l.id)));
+      setTasks((prev) => prev.filter((t) => !t.leadId || !idsToRemove.has(t.leadId)));
+      setCallActivities((prev) => prev.filter((c) => !idsToRemove.has(c.leadId)));
+    }
+
+    if (!result.success) {
+      // Re-sync from Supabase so UI never diverges from database state
+      const fresh = await fetchLeadsFromSupabase();
+      if (fresh) setMasterLeads(fresh);
+      return {
+        success: false,
+        deletedCount: result.deletedIds.length,
+        error: result.error || 'Failed to delete selected leads from database.'
+      };
+    }
+
+    return { success: true, deletedCount: result.deletedIds.length || uniqueIds.length };
   };
 
-  const deleteBulkLeads = (ids: string[]) => {
-    setMasterLeads((prev) => prev.filter((l) => !ids.includes(l.id)));
-    deleteBulkLeadsFromSupabase(ids);
+  const deleteLead = async (id: string) => {
+    return deleteBulkLeads([id]);
   };
 
   const bulkUpdateStage = (ids: string[], stage: Stage) => {

@@ -76,7 +76,7 @@ export default function Integrations() {
     (l) => l.source === 'Meta Ads' || (l.source || '').includes('Meta') || (l.source || '').includes('Sheet')
   ).length;
 
-  // Last sync log
+  // Last sync log (avoid claiming active sync when no log exists yet)
   const latestLog = syncLogs && syncLogs.length > 0 ? syncLogs[0] : null;
   const lastSyncTime = latestLog
     ? new Date(latestLog.createdAt).toLocaleString('en-IN', {
@@ -85,7 +85,7 @@ export default function Integrations() {
         hour: '2-digit',
         minute: '2-digit'
       })
-    : 'Active (Within 1 min)';
+    : 'See Sheet Status column / Sync logs pending';
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -108,7 +108,7 @@ export default function Integrations() {
     };
     runCheck();
     fetch('/api/meta-sync')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok && r.headers.get('content-type')?.includes('application/json') ? r.json() : null))
       .then((data) => {
         if (isMounted && data) {
           setMetaSyncState({
@@ -228,23 +228,23 @@ export default function Integrations() {
 
   const webhookUrl = 'https://aivalytics-leados.vercel.app/api/integrations/sheet-leads';
 
-  const sampleAppsScriptCode = `// AIValytics LeadOS - Google Sheets Automated Sync Trigger
-// Automatically checks for unsynced rows every 1 minute and posts to LeadOS
+  const sampleAppsScriptCode = `// AIValytics LeadOS - Google Sheets Automated Sync (Use full google-apps-script/Code.gs)
+// 1. In Apps Script Project Settings -> Script Properties, set:
+//    LEADOS_API_URL = https://aivalytics-leados.vercel.app/api/integrations/sheet-leads
+//    LEADOS_API_KEY = <YOUR_LEADOS_SYNC_API_KEY_FROM_VERCEL_ENV>
+// 2. Paste google-apps-script/Code.gs and run setupLeadOSSync() once.
 
-const CONFIG = {
-  ENDPOINT_URL: 'https://aivalytics-leados.vercel.app/api/integrations/sheet-leads',
-  API_KEY: PropertiesService.getScriptProperties().getProperty('LEADOS_SYNC_API_KEY') || '<SET_IN_SCRIPT_PROPERTIES>',
-  STATUS_COL_NAME: 'LeadOS Sync Status',
-  TIMESTAMP_COL_NAME: 'LeadOS Synced At'
-};
+var DEFAULT_API_URL = 'https://aivalytics-leados.vercel.app/api/integrations/sheet-leads';
 
 function setupLeadOSSync() {
-  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('syncNewLeadsToLeadOS')
-    .timeBased()
-    .everyMinutes(1)
-    .create();
-  Logger.log('LeadOS real-time sync trigger successfully created.');
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = props.getProperty('LEADOS_API_KEY') || props.getProperty('LEADOS_SYNC_API_KEY');
+  if (!apiKey) throw new Error('Set LEADOS_API_KEY in Script Properties first.');
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncLeadsToLeadOS') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('syncLeadsToLeadOS').timeBased().everyMinutes(1).create();
+  Logger.log('Configured 1-minute LeadOS sync trigger for syncLeadsToLeadOS.');
 }`;
 
   return (

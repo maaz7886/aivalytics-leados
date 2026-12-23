@@ -48,6 +48,39 @@ function resolveProgram(programInput) {
   };
 }
 
+function parseExperienceYears(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.round(raw));
+  }
+  const match = String(raw || '').match(/\d+/);
+  if (match) {
+    const parsed = Number.parseInt(match[0], 10);
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  return 3;
+}
+
+function pickField(row, keys) {
+  if (!row || typeof row !== 'object') return '';
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
+      return String(row[key]).trim();
+    }
+  }
+  const normalizedMap = {};
+  for (const [k, v] of Object.entries(row)) {
+    const norm = k.toLowerCase().replace(/[\s_\-]/g, '');
+    if (!(norm in normalizedMap) && v !== undefined && v !== null && String(v).trim() !== '') {
+      normalizedMap[norm] = String(v).trim();
+    }
+  }
+  for (const key of keys) {
+    const norm = key.toLowerCase().replace(/[\s_\-]/g, '');
+    if (normalizedMap[norm]) return normalizedMap[norm];
+  }
+  return '';
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Vary', 'Origin');
@@ -119,12 +152,14 @@ export default async function handler(req, res) {
       }
     } catch {}
 
-    if (activeReps.length === 0) {
+    const usingFallbackReps = activeReps.length === 0;
+    if (usingFallbackReps) {
       activeReps = [
-        { name: 'Yameen', email: 'yameen@aivalytics.io', capacity: 35 },
-        { name: 'Hari', email: 'hari@aivalytics.io', capacity: 30 },
-        { name: 'Qurrat', email: 'qurrat@aivalytics.io', capacity: 30 },
-        { name: 'Jay', email: 'jay@aivalytics.io', capacity: 35 }
+        { name: 'Yameen', email: 'yameen@aivalytics.io', capacity: 35, programs: ['ai-pm'] },
+        { name: 'Maaz Sales', email: 'maazaivalytics@gmail.com', capacity: 35, programs: ['ai-pm', 'workshop-3day'] },
+        { name: 'Hari', email: 'hari@aivalytics.io', capacity: 30, programs: ['workshop-3day'] },
+        { name: 'Khurram', email: 'khurram@aivalytics.io', capacity: 30, programs: ['workshop-3day'] },
+        { name: 'Jay', email: 'jay@aivalytics.io', capacity: 35, programs: ['workshop-3day'] }
       ];
     }
 
@@ -155,9 +190,17 @@ export default async function handler(req, res) {
     for (const row of rawLeads) {
       const rowId = row.rowId || row.rowIndex || row.id || row.meta_lead_id || row.lead_id;
       try {
-        const fullName = (row.fullName || row.name || row.full_name || row['Full Name'] || 'Applicant').trim();
-        const rawPhone = row.phone || row.phoneNumber || row.phone_number || row['Phone'] || row['Phone Number'] || '';
-        const rawEmail = row.email || row['Email'] || row['Email Address'] || '';
+        const firstName = pickField(row, ['firstName', 'first_name', 'First Name']);
+        const lastName = pickField(row, ['lastName', 'last_name', 'Last Name']);
+        const fullName =
+          pickField(row, ['fullName', 'name', 'full_name', 'Full Name', 'Your Name', 'Candidate Name']) ||
+          [firstName, lastName].filter(Boolean).join(' ').trim() ||
+          'Applicant';
+        const rawPhone = pickField(row, [
+          'phone', 'phoneNumber', 'phone_number', 'Phone', 'Phone Number',
+          'mobile', 'mobileNumber', 'Mobile Number', 'whatsapp', 'whatsappNumber', 'WhatsApp Number', 'contact'
+        ]);
+        const rawEmail = pickField(row, ['email', 'Email', 'Email Address', 'email_address', 'work_email', 'Work Email']);
         const phone = normalizeIndianPhone(rawPhone);
         const email = normalizeEmail(rawEmail);
 
@@ -165,52 +208,59 @@ export default async function handler(req, res) {
           throw new Error('Both phone and email are missing. Cannot ingest lead without contact info.');
         }
 
-        const metaLeadId = String(row.metaLeadId || row.meta_lead_id || row.lead_id || row['Lead ID'] || row['Meta Lead ID'] || '').trim();
-        const campaignName = row.campaignName || row.metaCampaign || row.meta_campaign || row['Campaign Name'] || 'Meta Lead Ads';
-        const adSetName = row.adSetName || row.metaAdSet || row.meta_ad_set || row['Ad Set Name'] || '';
-        const adName = row.adName || row.metaAd || row.meta_ad || row['Ad Name'] || '';
-        const formName = row.formName || row.form_name || row['Form Name'] || '';
-        const city = row.city || row['City'] || 'Bengaluru';
-        const state = row.state || row['State'] || '';
-        const progInfo = resolveProgram(row.programName || row.program || row['Program Interested'] || row['Target Program']);
+        const metaLeadId = pickField(row, ['metaLeadId', 'meta_lead_id', 'lead_id', 'Lead ID', 'Meta Lead ID', 'id']);
+        const formId = pickField(row, ['formId', 'form_id', 'Form ID']);
+        const campaignName = pickField(row, ['campaignName', 'metaCampaign', 'meta_campaign', 'Campaign Name', 'campaign_name']) || 'Meta Lead Ads';
+        const adSetName = pickField(row, ['adSetName', 'metaAdSet', 'meta_ad_set', 'Ad Set Name', 'adset_name']);
+        const adName = pickField(row, ['adName', 'metaAd', 'meta_ad', 'Ad Name', 'ad_name']);
+        const formName = pickField(row, ['formName', 'form_name', 'Form Name']);
+        const city = pickField(row, ['city', 'City', 'location']) || 'Bengaluru';
+        const state = pickField(row, ['state', 'State']);
+        const progInfo = resolveProgram(pickField(row, ['programName', 'program', 'Program Interested', 'Target Program', 'course']));
 
         // Collect extra custom answers as JSON
         const standardKeys = new Set([
-          'fullname', 'name', 'full_name', 'phone', 'phonenumber', 'phone_number',
-          'email', 'city', 'state', 'country', 'program', 'programname', 'targetprogram',
-          'campaign', 'campaignname', 'adset', 'adsetname', 'ad', 'adname', 'formname',
-          'leadid', 'metaleadid', 'rowid', 'rowindex', 'date', 'createdtime', 'timestamp'
+          'id', 'fullname', 'name', 'full_name', 'firstname', 'lastname',
+          'phone', 'phonenumber', 'phone_number', 'mobile', 'mobilenumber', 'whatsapp', 'whatsappnumber', 'contact',
+          'email', 'emailaddress', 'workemail', 'city', 'state', 'country', 'program', 'programname', 'targetprogram',
+          'campaign', 'campaignname', 'adset', 'adsetname', 'ad', 'adname', 'formid', 'formname',
+          'leadid', 'metaleadid', 'rowid', 'rowindex', 'date', 'createdtime', 'created_time', 'timestamp'
         ]);
 
         const formAnswers = {};
         Object.entries(row).forEach(([k, v]) => {
           const cleanK = k.toLowerCase().replace(/[\s_\-]/g, '');
-          if (!standardKeys.has(cleanK) && v !== undefined && v !== null && v !== '') {
+          if (cleanK && !standardKeys.has(cleanK) && v !== undefined && v !== null && v !== '') {
             formAnswers[k] = v;
           }
         });
 
         const nowIso = new Date().toISOString();
-        const capturedMs = Date.parse(row.createdTime || row.created_time || '');
+        const rawCreatedTime = pickField(row, ['createdTime', 'created_time', 'timestamp', 'date', 'created_at']);
+        const capturedMs = Date.parse(rawCreatedTime);
         const capturedAt = Number.isFinite(capturedMs) ? new Date(capturedMs).toISOString() : nowIso;
 
-        // 5. AUTO-ASSIGN LOGIC (Respecting Daily Capacity)
-        // Find an active rep who has not exceeded today's capacity
+        // 5. AUTO-ASSIGN LOGIC (Respecting Program Scope & Daily Capacity)
+        const eligibleReps = usingFallbackReps
+          ? activeReps.filter((r) => r.programs.includes(progInfo.programId))
+          : activeReps;
+        const candidatePool = eligibleReps.length > 0 ? eligibleReps : activeReps;
+
         let assignedRep = null;
-        for (let i = 0; i < activeReps.length; i++) {
-          const rep = activeReps[(roundRobinIdx + i) % activeReps.length];
+        for (let i = 0; i < candidatePool.length; i++) {
+          const rep = candidatePool[(roundRobinIdx + i) % candidatePool.length];
           const currentCount = repTodayCounts[rep.name] || 0;
           if (currentCount < rep.capacity) {
             assignedRep = rep.name;
             repTodayCounts[rep.name] = currentCount + 1;
-            roundRobinIdx = (roundRobinIdx + i + 1) % activeReps.length;
+            roundRobinIdx = (roundRobinIdx + i + 1) % candidatePool.length;
             break;
           }
         }
 
-        // Fallback to first active rep if all are at capacity
+        // Fallback to first eligible rep if all are at capacity
         if (!assignedRep) {
-          assignedRep = activeReps[0]?.name || 'Yameen';
+          assignedRep = candidatePool[0]?.name || 'Yameen';
         }
 
         const newLeadId = `lead-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
@@ -231,6 +281,7 @@ export default async function handler(req, res) {
           meta_campaign: campaignName,
           meta_ad_set: adSetName,
           meta_ad: adName,
+          form_id: formId || null,
           form_name: formName,
           meta_lead_id: metaLeadId || null,
           program_id: progInfo.programId,
@@ -238,8 +289,9 @@ export default async function handler(req, res) {
           professional_status: row.professionalStatus || 'Working Professional',
           current_role: row.currentRole || row.role || 'Professional',
           current_company: row.currentCompany || row.company || '',
-          years_of_experience: Number(row.yearsOfExperience || row.experience || 3),
+          years_of_experience: parseExperienceYears(row.yearsOfExperience || row.experience),
           primary_goal: row.primaryGoal || 'Transition into AI Role',
+          answers: formAnswers,
           form_answers: formAnswers,
           assigned_salesperson: assignedRep,
           assigned_at: nowIso,
@@ -277,9 +329,9 @@ export default async function handler(req, res) {
           continue;
         }
 
-        // 6. Write Timeline Audit Entries
+        // 6. Write Timeline Audit Entries (with lead_activities fallback if lead_timeline isn't migrated)
         try {
-          const { error: timelineErr } = await supabase.from('lead_timeline').insert([
+          const timelineEvents = [
             {
               id: `evt-sync-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
               lead_id: newLeadId,
@@ -309,9 +361,19 @@ export default async function handler(req, res) {
               },
               created_at: nowIso
             }
-          ]);
+          ];
+          const { error: timelineErr } = await supabase.from('lead_timeline').insert(timelineEvents);
           if (timelineErr) {
-            console.warn(`[Sync API] Timeline insert skipped for ${newLeadId}:`, timelineErr.message);
+            await supabase.from('lead_activities').insert(
+              timelineEvents.map((ev) => ({
+                id: ev.id,
+                lead_id: ev.lead_id,
+                activity_type: ev.event_type,
+                description: `${ev.performed_by_name}: ${ev.event_type}`,
+                metadata: { ...ev.details, performedByName: ev.performed_by_name },
+                created_at: ev.created_at
+              }))
+            );
           }
         } catch (timelineEx) {
           console.warn(`[Sync API] Timeline insert failed for ${newLeadId}:`, timelineEx?.message);

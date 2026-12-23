@@ -22,7 +22,10 @@ import {
   X,
   Check,
   Download,
-  FileText
+  FileText,
+  Trash2,
+  AlertTriangle,
+  CheckCircle2
 } from 'lucide-react';
 import { downloadCsv, downloadPdfReport, downloadXlsx } from '../utils/exportUtils';
 import { getJourneyStatus, getDaysInFunnel, isStuck } from '../utils/leadJourney';
@@ -64,6 +67,7 @@ export default function AllLeads() {
     updateLeadStage,
     bulkUpdateStage,
     updateLead,
+    deleteBulkLeads,
     recordJourneyEvent,
     addLead,
     currentUser,
@@ -175,6 +179,14 @@ export default function AllLeads() {
   // Selection & Bulk Actions
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [bulkActionTarget, setBulkActionTarget] = useState<'stage' | 'assign' | 'temp' | null>(null);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isDeletingLeads, setIsDeletingLeads] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToast({ type, text });
+    setTimeout(() => setToast((prev) => (prev?.text === text ? null : prev)), 4500);
+  };
 
   // Lost / Exit Reason Modal State
   const [lostTargetLead, setLostTargetLead] = useState<Lead | null>(null);
@@ -286,6 +298,27 @@ export default function AllLeads() {
     });
   }, [leadsPool, activeSavedView, customFilters, debouncedSearch, currentUser, isAdmin]);
 
+  // Prune stale selections if leads pool changes, and reset selection when switching saved views
+  useEffect(() => {
+    const existingIds = new Set(leadsPool.map((l) => l.id));
+    setSelectedLeadIds((prev) => {
+      const next = prev.filter((id) => existingIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [leadsPool]);
+
+  useEffect(() => {
+    setSelectedLeadIds([]);
+    setBulkActionTarget(null);
+  }, [activeSavedView]);
+
+  const visibleLeadIdSet = useMemo(() => new Set(filteredLeads.map((l) => l.id)), [filteredLeads]);
+
+  const selectedLeadsPreview = useMemo(() => {
+    const selectedSet = new Set(selectedLeadIds);
+    return leadsPool.filter((l) => selectedSet.has(l.id));
+  }, [leadsPool, selectedLeadIds]);
+
   // Rule: All leads and assignment are restricted to Admin and authorized lead manager (Yameen).
   if (!canManage) {
     return <Navigate to="/today" replace />;
@@ -321,6 +354,9 @@ export default function AllLeads() {
   };
 
   // Selection handlers
+  const isAllVisibleSelected =
+    filteredLeads.length > 0 && filteredLeads.every((l) => selectedLeadIds.includes(l.id));
+
   const handleToggleSelectLead = (id: string) => {
     setSelectedLeadIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -328,10 +364,11 @@ export default function AllLeads() {
   };
 
   const handleSelectAllVisible = () => {
-    if (selectedLeadIds.length === filteredLeads.length) {
-      setSelectedLeadIds([]);
+    const visibleIds = filteredLeads.map((l) => l.id);
+    if (isAllVisibleSelected) {
+      setSelectedLeadIds((prev) => prev.filter((id) => !visibleLeadIdSet.has(id)));
     } else {
-      setSelectedLeadIds(filteredLeads.map((l) => l.id));
+      setSelectedLeadIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
     }
   };
 
@@ -365,6 +402,31 @@ export default function AllLeads() {
     });
     setSelectedLeadIds([]);
     setBulkActionTarget(null);
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!isAdmin || selectedLeadIds.length === 0 || isDeletingLeads) return;
+    const idsToDelete = [...selectedLeadIds];
+    setIsDeletingLeads(true);
+    try {
+      const res = await deleteBulkLeads(idsToDelete);
+      if (urlLeadId && idsToDelete.includes(urlLeadId) && res.success) {
+        handleCloseLead();
+      }
+      setSelectedLeadIds([]);
+      setBulkActionTarget(null);
+      setIsDeleteModalOpen(false);
+      if (res.success) {
+        showToast(
+          'success',
+          `Deleted ${res.deletedCount} selected lead${res.deletedCount === 1 ? '' : 's'}.`
+        );
+      } else {
+        showToast('error', res.error || 'Could not delete selected leads from database.');
+      }
+    } finally {
+      setIsDeletingLeads(false);
+    }
   };
 
   const getLeadsForExport = () =>
@@ -974,7 +1036,7 @@ export default function AllLeads() {
             selectedLeadIds={selectedLeadIds}
             onToggleSelectLead={handleToggleSelectLead}
             onSelectAllVisible={handleSelectAllVisible}
-            isAllVisibleSelected={selectedLeadIds.length === filteredLeads.length && filteredLeads.length > 0}
+            isAllVisibleSelected={isAllVisibleSelected}
             selectedLeadId={urlLeadId}
             onOpenLead={handleOpenLead}
             onUpdateStage={(id, stage) => updateLeadStage(id, stage)}
@@ -1143,34 +1205,50 @@ export default function AllLeads() {
             )}
           </div>
 
-          {/* Export CSV / XLSX / PDF (Admin only) */}
+          {/* Export CSV / XLSX / PDF + Delete Selected (Admin only) */}
           {isAdmin && (
-            <div className="flex items-center gap-2">
+            <>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  className="hover:text-white/80 font-medium flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportXlsx}
+                  className="hover:text-white/80 font-medium flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>XLSX</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPDF}
+                  className="hover:text-white/80 font-medium flex items-center gap-1"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>PDF</span>
+                </button>
+              </div>
+
+              <span className="text-[#6B6B66]">|</span>
+
               <button
                 type="button"
-                onClick={handleExportCSV}
-                className="hover:text-white/80 font-medium flex items-center gap-1"
+                onClick={() => {
+                  setBulkActionTarget(null);
+                  setIsDeleteModalOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-[5px] bg-[#B42318] hover:bg-[#912018] text-white font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>CSV</span>
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
               </button>
-              <button
-                type="button"
-                onClick={handleExportXlsx}
-                className="hover:text-white/80 font-medium flex items-center gap-1"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>XLSX</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportPDF}
-                className="hover:text-white/80 font-medium flex items-center gap-1"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>PDF</span>
-              </button>
-            </div>
+            </>
           )}
 
           {/* Deselect All */}
@@ -1210,6 +1288,94 @@ export default function AllLeads() {
         }}
         onConfirm={handleConfirmLostReason}
       />
+
+      {/* BULK DELETE CONFIRMATION MODAL */}
+      {isDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-[420px] bg-white border border-[#E6E6E3] rounded-[8px] shadow-xl p-5 text-[#1F1F1D] space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-[#FEE4E2] text-[#B42318] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="space-y-1 flex-1 min-w-0">
+                <h2 className="font-semibold text-sm text-[#1F1F1D]">
+                  Delete {selectedLeadIds.length} selected lead{selectedLeadIds.length === 1 ? '' : 's'}?
+                </h2>
+                <p className="text-xs text-[#6B6B66] leading-relaxed">
+                  This permanently deletes the selected lead record{selectedLeadIds.length === 1 ? '' : 's'} and associated call/activity history from the database. This action cannot be undone.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isDeletingLeads}
+                onClick={() => setIsDeleteModalOpen(false)}
+                className="text-[#6B6B66] hover:text-[#1F1F1D]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {selectedLeadsPreview.length > 0 && (
+              <div className="bg-[#F7F7F5] border border-[#E6E6E3] rounded-[6px] p-2.5 text-xs space-y-1">
+                {selectedLeadsPreview.slice(0, 3).map((lead) => (
+                  <div key={lead.id} className="flex items-center justify-between gap-2 truncate">
+                    <span className="font-medium text-[#1F1F1D] truncate">{lead.fullName}</span>
+                    <span className="text-[#6B6B66] tabular-nums shrink-0">{lead.phone || lead.email || '—'}</span>
+                  </div>
+                ))}
+                {selectedLeadsPreview.length > 3 && (
+                  <div className="text-[11px] text-[#6B6B66] pt-0.5">
+                    + {selectedLeadsPreview.length - 3} more selected lead{selectedLeadsPreview.length - 3 === 1 ? '' : 's'}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E6E6E3]">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isDeletingLeads}
+                onClick={() => setIsDeleteModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <button
+                type="button"
+                disabled={isDeletingLeads}
+                onClick={handleConfirmBulkDelete}
+                className="h-8 px-3 rounded-[6px] bg-[#B42318] hover:bg-[#912018] disabled:opacity-60 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {isDeletingLeads
+                    ? 'Deleting...'
+                    : `Delete ${selectedLeadIds.length} Lead${selectedLeadIds.length === 1 ? '' : 's'}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TOAST NOTIFICATION */}
+      {toast && (
+        <div
+          className={`fixed top-4 right-4 z-50 px-3.5 py-2.5 rounded-[8px] shadow-lg border text-xs font-medium flex items-center gap-2 ${
+            toast.type === 'success'
+              ? 'bg-[#1F1F1D] text-white border-[#1F1F1D]'
+              : 'bg-[#FEF3F2] text-[#B42318] border-[#FECDCA]'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-[#B42318] shrink-0" />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
 
       {/* ADD LEAD MODAL */}
       {isAddLeadModalOpen && (
