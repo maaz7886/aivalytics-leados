@@ -598,4 +598,3 @@ function syncLeadOSTab(sheet, apiUrl, apiKey, props, runStartMs, fetchBudget) {
     props.setProperty(cursorKey, nextCursor ? String(nextCursor) : '');
   }
 }
-```
