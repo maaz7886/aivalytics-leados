@@ -9,6 +9,7 @@ import {
   formatRelativeDue,
   formatProgramName
 } from '../../utils/tableFormatters';
+import { getProgramFee } from '../../utils/offeringTemplates';
 import {
   getJourneyStatus,
   journeyStatusToCanonicalStage,
@@ -156,7 +157,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
         });
 
         const totalPotential = stageLeads.reduce(
-          (sum, l) => sum + (l.programId === 'ai-pm' ? 49999 : 6999),
+          (sum, l) => sum + (Number(l.amountPaid || 0) > 0 ? Number(l.amountPaid) : getProgramFee(undefined, l.programId)),
           0
         );
 

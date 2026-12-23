@@ -24,7 +24,8 @@ import { evaluateScoringRules, humanizeQuestionLabel } from '../services/leadIng
 import {
   getWorkshopDirectSaleWhatsApp,
   getWebinarInviteWhatsApp,
-  getWebinarNoShowReplayWhatsApp
+  getWebinarNoShowReplayWhatsApp,
+  getProgramFee
 } from '../utils/offeringTemplates';
 
 interface LeadPanelProps {
@@ -52,6 +53,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
     updateLeadStage,
     assignLead,
     salespeople = [],
+    programs = [],
     addLead,
     callActivities,
     updatePaymentState,
@@ -173,7 +175,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
   const leadTimeline: ActivityRecord[] = lead.activities || [];
 
   const handleSendPayment = () => {
-    const fee = lead.programId === 'ai-pm' ? 35000 : 6999;
+    const fee = getProgramFee(programs, lead.programId);
     updatePaymentState(lead.id, 'Payment link sent', fee);
     const firstName = lead.fullName.split(' ')[0];
     const waUrl = `https://wa.me/${(lead.phone || '').replace(/\D/g, '')}?text=Hi%20${encodeURIComponent(
@@ -219,7 +221,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
       source: 'AI Builder Alumni Upsell',
       metaCampaign: 'Workshop_Graduate_Upsell',
       leadTemperature: 'Hot',
-      comments: `[Automated Upsell Trigger] Completed AI Native Builder Program (₹6,999). ₹6,999 fee credited toward AI-PM (₹35,000).`,
+      comments: `[Automated Upsell Trigger] Completed AI Native Builder Program (₹6,999). ₹6,999 fee credited toward AI-PM (₹${getProgramFee(programs, 'ai-pm').toLocaleString('en-IN')}).`,
       nextTask: {
         id: `task-upsell-${Date.now()}`,
         leadId: `upsell-${Date.now()}-${lead.id}`,
@@ -228,7 +230,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
         dueDateTime: new Date(Date.now() + 86400000).toISOString().substring(0, 16).replace('T', ' '),
         priority: 'Critical',
         completionStatus: 'Pending',
-        notes: 'Post-workshop AI-PM upgrade call. Offer ₹6,999 tuition credit toward AI-PM (₹35,000).'
+        notes: `Post-workshop AI-PM upgrade call. Offer ₹6,999 tuition credit toward AI-PM (₹${getProgramFee(programs, 'ai-pm').toLocaleString('en-IN')}).`
       },
       activities: [
         {
@@ -1075,7 +1077,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
                       {lead.programId === 'ai-pm' ? 'AI-Native PM' : 'AI Builder Workshop'}
                     </div>
                     <div className="text-[11px] text-[#6B6B66] tabular-nums">
-                      Tuition: {lead.programId === 'ai-pm' ? '₹35,000' : '₹6,999'}
+                      Tuition: ₹{getProgramFee(programs, lead.programId).toLocaleString('en-IN')}
                     </div>
                   </div>
                   <div className="text-right">

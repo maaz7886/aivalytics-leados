@@ -344,7 +344,7 @@ export default function LeadDetailModal({
               <div className="flex justify-between items-center">
                 <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
                   {scriptTab === 'aipm'
-                    ? '🎓 AI-Native PM (~₹35,000) · Stage 2 BANT → Stage 3 Pitch & Ask'
+                    ? '🎓 AI-Native PM (₹68,999) · Stage 2 BANT → Stage 3 Pitch & Ask'
                     : scriptTab === 'workshop'
                     ? '⚡ AI Builder Workshop · Fri Eve (7-10 PM), Sat-Sun (10-6 PM)'
                     : '🎟️ Live AI Session Invite · Stage 4 Next Step'}
@@ -368,7 +368,7 @@ export default function LeadDetailModal({
                         scriptTab === 'aipm' ? 'bg-amber-700 text-white' : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border'
                       }`}
                     >
-                      🎓 AI-PM Pitch (₹35k)
+                      🎓 AI-PM Pitch (₹68,999)
                     </button>
                     <button
                       type="button"

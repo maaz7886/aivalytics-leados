@@ -158,7 +158,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({
       source: 'AI Builder Alumni Upsell',
       metaCampaign: 'Workshop_Graduate_Upsell',
       leadTemperature: 'Hot',
-      comments: `[Automated Upsell Trigger] Completed AI Native Builder Program (₹6,999). ₹6,999 fee credited toward AI-PM (₹49,999).`,
+      comments: `[Automated Upsell Trigger] Completed AI Native Builder Program (₹6,999). ₹6,999 fee credited toward AI-PM (₹68,999).`,
       nextTask: {
         id: `task-upsell-${Date.now()}`,
         leadId: `upsell-${Date.now()}-${currentLead.id}`,
@@ -167,7 +167,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({
         dueDateTime: new Date(Date.now() + 86400000).toISOString().substring(0, 16).replace('T', ' '),
         priority: 'Critical',
         completionStatus: 'Pending',
-        notes: 'Post-workshop AI-PM upgrade call. Offer ₹6,999 tuition credit toward AI-PM (₹49,999).'
+        notes: 'Post-workshop AI-PM upgrade call. Offer ₹6,999 tuition credit toward AI-PM (₹68,999).'
       },
       activities: [
         {

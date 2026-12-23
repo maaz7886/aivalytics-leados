@@ -243,7 +243,7 @@ export default function Payouts() {
               ₹{COMMISSION_AIPM.toLocaleString('en-IN')} Commission / Enrollment (10%)
             </div>
             <p className="text-[11px] text-[#6B6B66]">
-              Payable upon full payment or first EMI installment receipt.
+              Payable upon full payment or first installment receipt.
             </p>
           </div>
         </div>

@@ -1335,7 +1335,7 @@ export default function ImportCenter() {
                     className="text-[#3B4BDB]"
                   />
                   <div>
-                    <div className="font-semibold text-[#1F1F1D]">AI-Native Project Management (₹49,999)</div>
+                    <div className="font-semibold text-[#1F1F1D]">AI-Native Project Management (₹68,999)</div>
                     <div className="text-[11px] text-[#6B6B66]">4 certifications, 3 months, executive PM pathway</div>
                   </div>
                 </label>

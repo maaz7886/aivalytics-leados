@@ -313,7 +313,7 @@ export const RepLeadUploadModal: React.FC<RepLeadUploadModalProps> = ({
                 className="w-full h-8 text-[12px] bg-white border border-[#E6E6E3] rounded-md px-2 font-medium text-[#1F1F1D] outline-none focus:border-[#3B4BDB]"
               >
                 {repPrograms.includes('ai-pm') && (
-                  <option value="ai-pm">AI-Native Project Management (₹35,000)</option>
+                  <option value="ai-pm">AI-Native Project Management (₹68,999)</option>
                 )}
                 {repPrograms.includes('ai-builder') && (
                   <option value="ai-builder">3-Day AI Builder Workshop / Free Webinar (₹6,999)</option>

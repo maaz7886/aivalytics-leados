@@ -13,6 +13,7 @@ import { TempTag } from '../components/ui/TempTag';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/EmptyState';
 import { formatPhoneNumber, formatRelativeTime } from '../utils/tableFormatters';
+import { getProgramFee, WORKSHOP_PROGRAM_FEE } from '../utils/offeringTemplates';
 import {
   isJourneyExited,
   getJourneyStatus,
@@ -244,12 +245,12 @@ export default function SalespersonWorkspace() {
   const enrolledLeads = repLeads.filter(
     (l) => l.crmStage === 'Converted' || l.paymentStatus === 'Paid' || l.paymentState === 'Paid in full'
   );
-  const aiPmFee = programs.find((p) => p.id === 'ai-pm')?.price ?? 35000;
+  const aiPmFee = getProgramFee(programs, 'ai-pm');
   const enrolledValue = enrolledLeads.reduce((acc, l) => {
     const paid = Number(l.amountPaid || 0);
     if (paid > 0) return acc + paid;
     const isAiPm = (l.programName || '').toLowerCase().includes('pm');
-    return acc + (isAiPm ? aiPmFee : 6999);
+    return acc + (isAiPm ? aiPmFee : WORKSHOP_PROGRAM_FEE);
   }, 0);
 
   // Filtered assigned leads for Tab 2

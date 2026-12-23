@@ -5,7 +5,7 @@
 --   2. Creates/aligns missing tables & columns (lead_timeline,
 --      integration_sync_logs, calls, lead_stage_history, tasks, programs).
 --   3. Configures Both Funnels:
---        - Funnel 1 (ai-pm): 10-Day PDF Lead Journey (₹35,000), 5-min SLA,
+--        - Funnel 1 (ai-pm): 10-Day PDF Lead Journey (₹68,999), 5-min SLA,
 --          metrics view & get_lead_journey_metrics() RPC.
 --        - Funnel 2 (workshop-3day): 3-Day AI Builder Workshop (₹6,999).
 --   4. Enforces clean RBAC via public.current_leados_access():
@@ -246,10 +246,10 @@ ALTER TABLE IF EXISTS public.programs
   ADD COLUMN IF NOT EXISTS batch_timing TEXT DEFAULT '',
   ADD COLUMN IF NOT EXISTS faqs JSONB DEFAULT '[]'::jsonb;
 
--- Align Funnel 1 (AI-Native PM) fee with the ₹35,000 PDF specification
+-- Align Funnel 1 (AI-Native PM) fee with ₹68,999
 UPDATE public.programs
-SET price = 35000.00
-WHERE id = 'ai-pm' AND price IS DISTINCT FROM 35000.00;
+SET price = 68999.00
+WHERE id = 'ai-pm' AND price IS DISTINCT FROM 68999.00;
 
 -- Ensure Funnel 2 (3-Day AI Builder Workshop) exists in programs
 INSERT INTO public.programs (

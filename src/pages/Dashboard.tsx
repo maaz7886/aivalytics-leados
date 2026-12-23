@@ -11,6 +11,7 @@ import MetaLeadSimulatorModal from '../components/MetaLeadSimulatorModal';
 import { ExitReasonModal, type ExitMode } from '../components/LostReasonModal';
 import { formatPhoneNumber } from '../utils/tableFormatters';
 import { isStuck, getDaysInFunnel, getJourneyStatus, isJourneyExited } from '../utils/leadJourney';
+import { getProgramFee, WORKSHOP_PROGRAM_FEE } from '../utils/offeringTemplates';
 import {
   Users,
   AlertCircle,
@@ -147,8 +148,8 @@ export default function Dashboard() {
     (l.programName || '').toLowerCase().includes('workshop')
   );
 
-  const aiPmFee = 35000;
-  const aiBuilderFee = 6999;
+  const aiPmFee = getProgramFee(programs, 'ai-pm');
+  const aiBuilderFee = WORKSHOP_PROGRAM_FEE;
 
   const collectedRevenue = enrolledLeads.reduce((acc, l) => {
     const paid = Number(l.amountPaid || 0);
@@ -272,7 +273,7 @@ export default function Dashboard() {
             {(
               [
                 { id: 'all', label: 'All Cohorts' },
-                { id: 'ai-pm', label: 'AI-PM (₹49,999)' },
+                { id: 'ai-pm', label: `AI-PM (₹${aiPmFee.toLocaleString('en-IN')})` },
                 { id: 'ai-builder', label: 'AI Builder (₹6,999)' }
               ] as const
             ).map((c) => (

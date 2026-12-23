@@ -577,7 +577,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
           <div className="font-semibold text-[#1E3FA8]">How the 10-Day Funnel Works:</div>
           <ul className="list-disc pl-4 space-y-0.5 text-[#3B3B37]">
             <li><strong>Days 0–3 (Contact):</strong> Call within 5 mins. Max 6 calls + 3 WhatsApps at different times.</li>
-            <li><strong>First Call (Qualify & Pitch):</strong> Check fit (goal, ~₹35k budget, timeline), share the offer, and book a dated next step.</li>
+            <li><strong>First Call (Qualify & Pitch):</strong> Check fit (goal, ₹68,999 fee, timeline), share the offer, and book a dated next step.</li>
             <li><strong>Days 1–7 (Follow-up):</strong> Max 3 follow-ups. Only 1 deadline-based discount allowed.</li>
             <li><strong>Days 7–10 (Close):</strong> Send Close-the-File WhatsApp → finish as <strong>Won</strong>, <strong>Not a Fit</strong>, or <strong>Nurture</strong>.</li>
           </ul>
@@ -1004,7 +1004,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
                         />
                         <input
                           type="text"
-                          placeholder="Budget (~₹35k)"
+                          placeholder="Budget (₹68,999)"
                           value={bantBudget}
                           onChange={(e) => setBantBudget(e.target.value)}
                           className="h-7 px-2 border border-[#E6E6E3] rounded text-[11px]"
@@ -1033,7 +1033,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
               {spokeFit === 'Fit' && (
                 <div className="p-2.5 bg-white border border-[#E6E6E3] rounded space-y-2">
                   <div className="font-semibold text-[11px] text-[#1F1F1D]">
-                    2. Did you pitch the ₹35,000 program?
+                    2. Did you pitch the ₹68,999 program?
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button

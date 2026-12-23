@@ -1,6 +1,7 @@
 // @ts-nocheck
 // src/context/AppContext.tsx
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { AI_PM_PROGRAM_FEE, getProgramFee } from '../utils/offeringTemplates';
 import type {
   Lead,
   Task,
@@ -235,7 +236,7 @@ const initialLeads: Lead[] = [
     preferredBatch: 'Upcoming Cohort',
     preferredContactTime: '6_pm_–_9_pm',
     paymentLink: 'https://pages.razorpay.com/aivalytics-aipm-34999',
-    aiRecommendation: 'Position EMI/installment option (₹11,666/mo) and focus on immediate earning potential uplift.',
+    aiRecommendation: 'Position two-installment payment option and focus on immediate earning potential uplift.',
     assignedSalesperson: 'Yameen',
     crmStage: 'New Lead',
     leadTemperature: 'Hot',
@@ -250,7 +251,7 @@ const initialLeads: Lead[] = [
     intentScore: 90,
     leadScore: 91,
     leadHealthScore: 95,
-    aiSummary: 'Abhishek is a seasoned PM with 5–8 years experience looking to increase earning potential immediately. Main hurdle is understanding which AI skills are genuinely relevant, plus price sensitivity around ₹34,999. Recommended approach: demonstrate tangible agentic PM workflows and offer 3-month no-cost EMI plan.',
+    aiSummary: 'Abhishek is a seasoned PM with 5–8 years experience looking to increase earning potential immediately. Main hurdle is understanding which AI skills are genuinely relevant, plus price sensitivity around the fee. Recommended approach: demonstrate tangible agentic PM workflows and offer payment in full or in two installments.',
     nextBestAction: 'Place call between 6 PM – 9 PM. Pitch ROI on earning potential and address relevance of AI skills for PMs.',
     conversionProbability: 88,
     temperature: 'Hot',
@@ -260,7 +261,7 @@ const initialLeads: Lead[] = [
     ],
     intentScoreBreakdown: [
       { factor: 'Career Urgency', score: 92, reason: 'Wants to increase earning potential immediately.' },
-      { factor: 'Budget Objection', score: 70, reason: 'Mentions ₹34,999 outside budget; offer EMI structure.' }
+      { factor: 'Budget Objection', score: 70, reason: 'Mentions budget concern; offer two-installment option.' }
     ],
     likelyDesiredOutcome: 'Transition from traditional PM execution to AI-orchestrated delivery with 30-50% earning uplift.',
     recommendedPositioning: 'Position AI-PM as an ROI-generating career catalyst rather than an academic course.',
@@ -675,7 +676,7 @@ const initialPrograms: Program[] = [
     id: 'ai-pm',
     name: 'AI-Native Product Management (4 Certifications in 3 Months)',
     duration: '3 Months',
-    price: 35000,
+    price: AI_PM_PROGRAM_FEE,
     structure: [
       { month: 'Month 1', title: 'Certification 1: AI-Native Product Ideation & PRD Engineering', topics: ['AI PRD Engineering', 'Custom GPTs & Claude 3.5 Workflows', 'Competitive AI Benchmarking'] },
       { month: 'Month 2', title: 'Certification 2: Multi-Agent Workflows & Autonomous PM Systems', topics: ['Multi-Agent Architecture for PMs', 'n8n & Zapier Central Orchestration', 'Automated Sprint Risk Auditing'] },
@@ -696,7 +697,7 @@ const initialPrograms: Program[] = [
     batchTiming: 'Saturdays & Sundays (10:00 AM - 1:00 PM IST) + Midweek Strategy Office Hours',
     faqs: [
       { question: 'What certifications are included?', answer: 'The program includes 4 industry certifications: 1. AI PRD Engineering, 2. Autonomous PM Systems, 3. AI Product Metrics, 4. Production AI Agent Capstone.' },
-      { question: 'Can this be paid in installments?', answer: 'Yes, no-cost EMI options starting at ₹4,500/month are available.' }
+      { question: 'Can this be paid in installments?', answer: 'Yes, the ₹68,999 fee can be paid in full or in two installments.' }
     ]
   },
   {
@@ -1001,7 +1002,7 @@ export const initialCustomFields: CustomField[] = [
     key: 'preferred_payment',
     label: 'Payment Preference',
     type: 'single select',
-    options: ['Full Payment (₹49,999)', 'No-cost EMI (₹8,333/mo)', 'Company Sponsored'],
+    options: ['Pay in full (₹68,999)', 'Pay in two installments', 'Company Sponsored'],
     programScope: 'AI-PM',
     active: true,
     createdAt: '2026-01-01'
@@ -1074,7 +1075,7 @@ export const initialQuestionBank: QuestionBankItem[] = [
     questionText: "What is your preferred payment structure?",
     questionKey: 'preferred_payment',
     type: 'single select',
-    options: ['Full payment (₹49,999)', 'No-cost EMI (from ₹8,333/mo)', 'Employer reimbursement'],
+    options: ['Pay in full (₹68,999)', 'Pay in two installments', 'Employer reimbursement'],
     order: 5,
     requiredBeforePaymentLink: true
   },
@@ -2597,7 +2598,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === leadId) {
           const matchedProg = programs.find((p) => p.id === l.programId);
-          const defaultProgramFee = matchedProg?.price ?? (l.programId === 'workshop-3day' || l.programId === 'ai-builder' ? 6999 : 35000);
+          const defaultProgramFee = getProgramFee(programs, l.programId);
           const rec: PaymentRecord = {
             id: `pay-${Date.now()}`,
             leadId,

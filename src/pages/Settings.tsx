@@ -134,7 +134,7 @@ export default function Settings() {
     addProgram(newProg);
     showToast(`Added new product "${newProgName}" to LeadOS!`);
     setNewProgName('');
-    setNewProgPrice(49999);
+    setNewProgPrice(68999);
   };
 
   // 4. Automation & AI Parameters

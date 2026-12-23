@@ -134,7 +134,7 @@ export default function MetaLeadSimulatorModal({ isOpen, onClose }: Props) {
         aiUsage: aiUsageLevel,
         goal: primaryGoal,
         blocker: 'Needs structured AI workflow frameworks for professional growth',
-        investment: '₹35,000 (Flexible EMI available)',
+        investment: '₹68,999 (Full or two installments)',
         education: 'Graduate / Professional',
         dateOfFillingForm: new Date().toISOString().split('T')[0],
         createdTime: new Date().toISOString().replace('T', ' ').substring(0, 16),
