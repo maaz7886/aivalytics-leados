@@ -16,7 +16,7 @@
    - Added a zero-secret CLI provisioning helper [`scripts/provision-admins.mjs`](scripts/provision-admins.mjs) for updating live Supabase `auth.users` credentials when run with `SUPABASE_SERVICE_ROLE_KEY`.
 
 2. **Removed API Secret Leak & Fixed `.env` Parsing:**
-   - Removed the hardcoded fallback sync key (`aiv_sync_sec_9941a87b`) exposed in [`src/pages/Integrations.tsx`](src/pages/Integrations.tsx) (both the Apps Script snippet and required-headers box now use explicit placeholder instructions).
+   - Removed the hardcoded fallback sync key (`<legacy-sync-key-redacted>`) exposed in [`src/pages/Integrations.tsx`](src/pages/Integrations.tsx) (both the Apps Script snippet and required-headers box now use explicit placeholder instructions).
    - Fixed `.env` syntax (`VITE_SUPABASE_URL=...` and `VITE_SUPABASE_ANON_KEY=...` instead of colon `:` separators which prevented Vite/Node `.env` loading).
 
 3. **Fixed All 29 `oxlint` Errors, Data Corruption Bugs & TypeScript Issues:**
@@ -68,10 +68,10 @@ Because `SUPABASE_SERVICE_ROLE_KEY` is intentionally absent locally, `naeemnaikw
 2. Provision/update passwords either in **Supabase Dashboard -> Authentication -> Users** or locally with your service-role key:
    ```powershell
    $env:SUPABASE_SERVICE_ROLE_KEY="<your-service-role-key>"
-   node scripts/provision-admins.mjs --email naeemnaikwadi32@gmail.com --password "naeem@123" --name "Naeem Naikwadi"
-   node scripts/provision-admins.mjs --email maazapatel123@gmail.com --password "maaz@123" --name "Maaz Patel"
+   node scripts/provision-admins.mjs --email naeemnaikwadi32@gmail.com --password "<strong-password>" --name "Naeem Naikwadi"
+   node scripts/provision-admins.mjs --email maazapatel123@gmail.com --password "<strong-password>" --name "Maaz Patel"
    ```
-   *(If Maaz logs in with `maazpatel123@gmail.com` instead of `maazapatel123@gmail.com`, add or update that exact email in `leados_access_roster` and update `Auth` accordingly. Verified during probe that `maazpatel123@gmail.com` + `Maaz@7886` currently returns `Invalid login credentials` on live Supabase Auth.)*
+   *(If Maaz logs in with an alternate email, add or update that exact email in `leados_access_roster` and update Auth accordingly.)*
 
 ### B. Apply Pending Supabase Migrations & Enforce RLS
 Direct live queries against `https://rremewvutfmfkawuuckl.supabase.co` revealed the following database gaps:
@@ -82,7 +82,7 @@ Direct live queries against `https://rremewvutfmfkawuuckl.supabase.co` revealed 
    - Meta state/ingestion (`20261212_meta_lead_ads.sql`, `202612130002_shared_lead_ingestion.sql`): verify applied in Supabase if using automated Meta sync/webhook.
 
 ### C. Rotate Leaked Integration Secret & Configure Vercel Env Vars
-1. **Rotate `LEADOS_SYNC_API_KEY` immediately** in Vercel Project Settings and Google Apps Script `ScriptProperties` (the legacy token `aiv_sync_sec_9941a87b` was previously exposed in client JS / git history before removal in this audit).
+1. **Rotate `LEADOS_SYNC_API_KEY` immediately** in Vercel Project Settings and Google Apps Script `ScriptProperties` (a legacy sync token was previously exposed in client JS / git history before removal in this audit).
 2. Confirm Vercel production environment variables are populated for serverless APIs:
    - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
    - `LEADOS_SYNC_API_KEY` (`api/integrations/sheet-leads.js`)
