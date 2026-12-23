@@ -202,8 +202,10 @@ test('Item 1: first 3 rows always fail (500) -> cursor advances and the other 37
   });
 
   // Run 1 hits rows 2,3,4 -> outage abort + cursor=5
-  // Run 2 syncs 5..34 (30 rows)
-  // Run 3 hits remaining 35..41 + 2,3,4 -> single-row fallback syncs 35..41 & marks 2,3,4 as Error [1/16]
+  // Run 2 syncs 5..34 (30 rows) & clears cursor
+  // Run 3 hits 2,3,4 again -> outage abort + cursor=35
+  // Run 4 starts at 35 -> single-row fallback syncs 35..41 & marks 2,3,4 as Error [1/16]
+  sandbox.syncLeadsToLeadOS();
   sandbox.syncLeadsToLeadOS();
   sandbox.syncLeadsToLeadOS();
   sandbox.syncLeadsToLeadOS();
@@ -354,8 +356,8 @@ test('Item 2: previewLeadOSSync with no LEADOS_SHEET_TAB_IDS lists every tab nam
   const preview = env.sandbox.previewLeadOSSync();
   assert.equal(env.apiCalls.length, 0);
   assert.equal(preview.length, 2);
-  assert.deepEqual(
-    preview.map((p) => ({ name: p.name, id: p.id })),
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(preview.map((p) => ({ name: p.name, id: p.id })))),
     [
       { name: 'Leads', id: '1' },
       { name: 'WhatsApp leads', id: '4242' }
