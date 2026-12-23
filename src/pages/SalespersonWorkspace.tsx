@@ -52,7 +52,6 @@ export default function SalespersonWorkspace() {
     recordActivity,
     recordJourneyEvent,
     logCall,
-    programs,
     updateLeadStage
   } = useApp();
 
