@@ -10,10 +10,23 @@ export const GRAPH_BASE_URL = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
 export const META_AD_ACCOUNT_ID = 'act_1594915960650392';
 export const META_PAGE_ID = '1207671689106611';
 
-export const ALLOWED_FORM_IDS = [
+export const DEFAULT_ALLOWED_FORM_IDS = [
   '1071146909171296', // Main AI-Native PM (120252942971300763) & Image Test (120253883038020763)
-  '1018919600692546'  // ₹15k Off Qualified (120253890925720763)
+  '1018919600692546', // ₹15k Off Qualified (120253890925720763)
+  '31093985700191503' // AI-Native Professionals | PM goals | ₹68,999 | Dec 2026
 ];
+
+export function getAllowedFormIds() {
+  const raw = process.env.META_ALLOWED_FORM_IDS;
+  if (!raw || !raw.trim()) return [...DEFAULT_ALLOWED_FORM_IDS];
+  const parsed = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parsed.length > 0 ? parsed : [...DEFAULT_ALLOWED_FORM_IDS];
+}
+
+export const ALLOWED_FORM_IDS = getAllowedFormIds();
 
 export const QUALIFIED_FORM_ID = '1018919600692546';
 const SCHEMA_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -429,6 +442,71 @@ function formatIngestRpcError(error) {
 }
 
 /**
+ * Record a duplicate-match (`21000`) submission for Admin review without losing data or auto-merging.
+ */
+export async function recordDuplicateLeadReview(supabase, { source, row, errorMessage }) {
+  const reviewId = `dup-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const nowIso = new Date().toISOString();
+  const matchedLeadIds = [];
+
+  try {
+    const email = String(row?.email || '').trim().toLowerCase();
+    const digits = String(row?.phone || '').replace(/\D/g, '').replace(/^(91|0)([0-9]{10})$/, '$2');
+    const orParts = [];
+    if (row?.meta_lead_id) orParts.push(`meta_lead_id.eq.${row.meta_lead_id}`);
+    if (email) orParts.push(`email.ilike.${email}`);
+    if (digits.length >= 10) orParts.push(`phone.ilike.%${digits}`);
+
+    if (orParts.length > 0) {
+      const { data: matches } = await supabase
+        .from('leads')
+        .select('id')
+        .or(orParts.join(','))
+        .limit(10);
+      for (const m of matches || []) {
+        if (m?.id) matchedLeadIds.push(m.id);
+      }
+    }
+  } catch {
+    // Non-fatal lookup
+  }
+
+  try {
+    await supabase.from('duplicate_lead_reviews').insert({
+      id: reviewId,
+      source: source || row?.source || 'unknown',
+      meta_lead_id: row?.meta_lead_id || null,
+      full_name: row?.full_name || 'Unknown Lead',
+      email: row?.email || '',
+      phone: row?.phone || '',
+      form_id: row?.form_id || '',
+      payload: row || {},
+      matched_lead_ids: matchedLeadIds,
+      status: 'pending',
+      error_message: redactSyncErrorMessage(errorMessage || 'Multiple LeadOS records matched (SQLSTATE 21000)'),
+      created_at: nowIso
+    });
+  } catch {
+    // Non-fatal if duplicate_lead_reviews table is not migrated yet
+  }
+
+  try {
+    await supabase.from('notifications').insert({
+      id: `notif-dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: 'Duplicate Lead Needs Admin Review',
+      message: `${row?.full_name || 'Incoming lead'} (${row?.phone || row?.email || 'no contact'}) matched multiple existing leads (${matchedLeadIds.join(', ') || 'multiple'}).`,
+      type: 'warning',
+      read: false,
+      created_at: nowIso
+    });
+  } catch {
+    // Non-fatal if notifications table is absent
+  }
+
+  return { reviewId, matchedLeadIds };
+}
+
+/**
  * Map a Meta Graph API lead object into LeadOS Engine's `leads` row and upsert by `meta_lead_id`.
  */
 export async function upsertMetaLead(rawLead, schema) {
@@ -498,6 +576,23 @@ export async function upsertMetaLead(rawLead, schema) {
     .rpc('ingest_leados_lead', { lead_payload: row });
 
   if (error) {
+    if (error.code === '21000' || String(error.message || '').includes('Multiple LeadOS records match')) {
+      const review = await recordDuplicateLeadReview(supabase, {
+        source: 'meta_lead_ads',
+        row,
+        errorMessage: formatIngestRpcError(error)
+      });
+      return {
+        metaLeadId,
+        fullName: row.full_name,
+        formId,
+        isQualified: qual.isQualified,
+        qualificationReason: qual.qualificationReason,
+        duplicateReviewId: review.reviewId,
+        matchedLeadIds: review.matchedLeadIds,
+        status: 'duplicate_review_queued'
+      };
+    }
     throw new Error(
       `Supabase upsert failed for meta_lead_id=${metaLeadId}: ${formatIngestRpcError(error)}`
     );
@@ -529,7 +624,8 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
     errors: []
   };
 
-  for (const formId of ALLOWED_FORM_IDS) {
+  const allowedFormIds = getAllowedFormIds();
+  for (const formId of allowedFormIds) {
     try {
       const schema = await getFormSchema(formId, accessToken);
       const rawLeads = await fetchRecentFormLeads(formId, accessToken, limitPerForm);

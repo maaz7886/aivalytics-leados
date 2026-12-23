@@ -3,7 +3,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { redactSyncErrorMessage } from '../_lib/metaLeadService.js';
+import { recordDuplicateLeadReview, redactSyncErrorMessage } from '../_lib/metaLeadService.js';
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
@@ -314,7 +314,26 @@ export default async function handler(req, res) {
         const { data: saved, error: insertErr } = await supabase
           .rpc('ingest_leados_lead', { lead_payload: insertPayload })
           .single();
-        if (insertErr) throw insertErr;
+        if (insertErr) {
+          if (insertErr.code === '21000' || String(insertErr.message || '').includes('Multiple LeadOS records match')) {
+            repTodayCounts[assignedRep] = Math.max(0, (repTodayCounts[assignedRep] || 0) - 1);
+            const review = await recordDuplicateLeadReview(supabase, {
+              source: 'google_sheet',
+              row: insertPayload,
+              errorMessage: insertErr.message
+            });
+            results.push({
+              rowId,
+              status: 'DuplicateReview',
+              action: 'queued_for_admin_review',
+              reviewId: review.reviewId,
+              matchedLeadIds: review.matchedLeadIds
+            });
+            successCount++;
+            continue;
+          }
+          throw insertErr;
+        }
 
         if (!saved.inserted) {
           repTodayCounts[assignedRep] = Math.max(0, (repTodayCounts[assignedRep] || 0) - 1);

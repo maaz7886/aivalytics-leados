@@ -7,7 +7,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import {
-  ALLOWED_FORM_IDS,
+  getAllowedFormIds,
   META_AD_ACCOUNT_ID,
   META_PAGE_ID,
   fetchMetaLeadById,
@@ -136,7 +136,7 @@ export default async function handler(req, res) {
       webhookConfigured: Boolean(process.env.META_APP_SECRET && process.env.META_WEBHOOK_VERIFY_TOKEN),
       adAccountId: META_AD_ACCOUNT_ID,
       pageId: META_PAGE_ID,
-      allowedForms: ALLOWED_FORM_IDS,
+      allowedForms: getAllowedFormIds(),
       lastSyncedAt,
       lastSyncSummary
     });
@@ -157,9 +157,10 @@ export default async function handler(req, res) {
       if (body.leadgenId) {
         const rawLead = await fetchMetaLeadById(String(body.leadgenId), accessToken);
         const formId = String(rawLead.form_id || body.formId || '');
-        if (!ALLOWED_FORM_IDS.includes(formId)) {
+        const allowedFormIds = getAllowedFormIds();
+        if (!allowedFormIds.includes(formId)) {
           return res.status(400).json({
-            error: `Lead form_id "${formId}" is not in ALLOWED_FORM_IDS (${ALLOWED_FORM_IDS.join(', ')})`
+            error: `Lead form_id "${formId}" is not in META_ALLOWED_FORM_IDS (${allowedFormIds.join(', ')})`
           });
         }
         const schema = await getFormSchema(formId, accessToken);

@@ -2,7 +2,7 @@
 // Vercel Serverless Function: Real-time Meta Lead Ads (Graph API v23.0) Webhook
 
 import {
-  ALLOWED_FORM_IDS,
+  getAllowedFormIds,
   fetchMetaLeadById,
   getFormSchema,
   redactSyncErrorMessage,
@@ -93,8 +93,9 @@ export default async function handler(req, res) {
 
           if (!leadgenId || !formId) continue;
 
-          // Only process leads from the two allowed AI-Native PM Lead Forms
-          if (!ALLOWED_FORM_IDS.includes(formId)) {
+          // Only process leads from the allowed AI-Native PM Lead Forms
+          const allowedFormIds = getAllowedFormIds();
+          if (!allowedFormIds.includes(formId)) {
             skipped.push({ leadgenId, formId, reason: 'Form ID not in allowlist' });
             continue;
           }

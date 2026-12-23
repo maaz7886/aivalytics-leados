@@ -1,7 +1,8 @@
 // src/pages/Dashboard.tsx
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 import type { Lead, Stage } from '../types';
 import { SidePanel } from '../components/ui/SidePanel';
 import { LeadPanel } from '../components/LeadPanel';
@@ -42,6 +43,53 @@ export default function Dashboard() {
   const [selectedCohort, setSelectedCohort] = useState<'all' | 'ai-pm' | 'ai-builder' | 'ai-gtm'>('all');
   const [eveningSelectedIds, setEveningSelectedIds] = useState<string[]>([]);
   const [eveningExitMode, setEveningExitMode] = useState<ExitMode | null>(null);
+  const [duplicateReviews, setDuplicateReviews] = useState<
+    Array<{
+      id: string;
+      source: string;
+      full_name: string;
+      email: string;
+      phone: string;
+      matched_lead_ids: string[];
+      created_at: string;
+    }>
+  >([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadDupReviews = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('duplicate_lead_reviews')
+          .select('id, source, full_name, email, phone, matched_lead_ids, created_at')
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false })
+          .limit(20);
+        if (!error && active && Array.isArray(data)) {
+          setDuplicateReviews(data);
+        }
+      } catch {
+        // Non-fatal if table not yet migrated
+      }
+    };
+    loadDupReviews();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleResolveDuplicateReview = async (reviewId: string) => {
+    setDuplicateReviews((prev) => prev.filter((r) => r.id !== reviewId));
+    try {
+      await supabase
+        .from('duplicate_lead_reviews')
+        .update({ status: 'resolved', resolved_at: new Date().toISOString() })
+        .eq('id', reviewId);
+      showDashboardToast('Duplicate review marked resolved.');
+    } catch {
+      // Non-fatal
+    }
+  };
 
   // Side Panel state
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -944,6 +992,45 @@ export default function Dashboard() {
           </div>
         );
       })()}
+
+      {/* Duplicate Lead Reviews (SQLSTATE 21000 — Admin Only) */}
+      {duplicateReviews.length > 0 && (
+        <div className="bg-white border border-[#FECDCA] rounded-[8px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#E6E6E3] flex items-center justify-between bg-[#FEF3F2]/50">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-[#B42318]" />
+              <span className="text-[13px] font-semibold text-[#1F1F1D]">
+                Duplicate Lead Reviews ({duplicateReviews.length})
+              </span>
+              <span className="text-[11px] text-[#6B6B66]">
+                Incoming submissions matching multiple existing leads (saved for manual review, never auto-merged)
+              </span>
+            </div>
+          </div>
+          <div className="divide-y divide-[#E6E6E3]">
+            {duplicateReviews.map((rev) => (
+              <div key={rev.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[#1F1F1D]">
+                    {rev.full_name || 'Unknown Lead'} · <span className="text-[#6B6B66]">{rev.phone || rev.email}</span>
+                  </div>
+                  <div className="text-[11px] text-[#6B6B66]">
+                    Source: {rev.source} · Matched IDs: {(rev.matched_lead_ids || []).join(', ') || 'Multiple'}
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleResolveDuplicateReview(rev.id)}
+                  className="h-7 text-[11px]"
+                >
+                  Mark Reviewed
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Exit Reason Modal for Evening Review Bulk Actions */}
       <ExitReasonModal
