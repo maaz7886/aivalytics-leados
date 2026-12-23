@@ -230,20 +230,33 @@ function syncLeadOSTab(sheet, apiUrl, apiKey) {
     return '';
   }
 
-  // Find rows that need syncing (Status is empty, or starts with "Error")
-  var rowsToSync = [];
-  var rowIndices = []; // 1-based sheet row numbers
-
-  // Limit batch size to 30 rows per execution to stay well within Apps Script quotas
+  // Collect rows to sync: ALWAYS prioritize new (empty-status) rows before retrying Error rows
+  // so persistently failing rows can never starve the 30-row batch and block new leads.
   var BATCH_LIMIT = 30;
+  var MAX_RETRIES = 5;
+  var newCandidates = [];
+  var retryCandidates = [];
 
-  for (var r = 1; r < data.length && rowsToSync.length < BATCH_LIMIT; r++) {
+  for (var r = 1; r < data.length; r++) {
     var currentRow = data[r];
     var currentStatus = String(currentRow[statusColIdx] || '').trim();
 
-    // If already successfully Synced, skip
-    if (currentStatus === 'Synced') {
+    // Skip already Synced, Duplicate - in review, or permanently failed rows
+    if (
+      currentStatus === 'Synced' ||
+      currentStatus === 'Duplicate - in review' ||
+      currentStatus.indexOf('Error (max retries)') === 0
+    ) {
       continue;
+    }
+
+    var retryCount = 0;
+    var retryMatch = currentStatus.match(/^Error \[(\d+)\/\d+\]:/);
+    if (retryMatch) {
+      retryCount = parseInt(retryMatch[1], 10) || 0;
+      if (retryCount >= MAX_RETRIES) {
+        continue;
+      }
     }
 
     // Check if row has at least a phone or email or name
@@ -290,9 +303,26 @@ function syncLeadOSTab(sheet, apiUrl, apiKey) {
       }
     }
 
-    rowsToSync.push(leadPayload);
-    rowIndices.push(r + 1);
+    var candidate = { rowNumber: r + 1, payload: leadPayload, priorRetries: retryCount, isRetry: currentStatus.indexOf('Error') === 0 };
+    if (candidate.isRetry) {
+      retryCandidates.push(candidate);
+    } else {
+      newCandidates.push(candidate);
+    }
   }
+
+  var selectedCandidates = newCandidates.slice(0, BATCH_LIMIT);
+  if (selectedCandidates.length < BATCH_LIMIT && retryCandidates.length > 0) {
+    var remainingSlots = BATCH_LIMIT - selectedCandidates.length;
+    selectedCandidates = selectedCandidates.concat(retryCandidates.slice(0, Math.min(remainingSlots, 5)));
+  }
+
+  var rowsToSync = selectedCandidates.map(function (item) { return item.payload; });
+  var rowIndices = selectedCandidates.map(function (item) { return item.rowNumber; });
+  var retryCountByRow = {};
+  selectedCandidates.forEach(function (item) {
+    retryCountByRow[item.rowNumber] = item.isRetry ? item.priorRetries + 1 : 1;
+  });
 
   if (rowsToSync.length === 0) {
     Logger.log('All rows are already synced to LeadOS.');
@@ -334,10 +364,17 @@ function syncLeadOSTab(sheet, apiUrl, apiKey) {
       if (resObj && resObj.status === 'Synced') {
         sheet.getRange(sheetRow, statusColIdx + 1).setValue('Synced');
         sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
+      } else if (resObj && resObj.status === 'DuplicateReview') {
+        sheet.getRange(sheetRow, statusColIdx + 1).setValue('Duplicate - in review');
+        sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
       } else if (resObj && resObj.status === 'Error') {
-        sheet.getRange(sheetRow, statusColIdx + 1).setValue('Error: ' + (resObj.error || 'Failed'));
+        var nextRetry = retryCountByRow[sheetRow] || 1;
+        var errPrefix = nextRetry >= MAX_RETRIES ? 'Error (max retries): ' : 'Error [' + nextRetry + '/' + MAX_RETRIES + ']: ';
+        sheet.getRange(sheetRow, statusColIdx + 1).setValue(errPrefix + (resObj.error || 'Failed'));
       } else {
-        sheet.getRange(sheetRow, statusColIdx + 1).setValue('Error: No row acknowledgement from LeadOS');
+        var missRetry = retryCountByRow[sheetRow] || 1;
+        var missPrefix = missRetry >= MAX_RETRIES ? 'Error (max retries): ' : 'Error [' + missRetry + '/' + MAX_RETRIES + ']: ';
+        sheet.getRange(sheetRow, statusColIdx + 1).setValue(missPrefix + 'No row acknowledgement from LeadOS');
       }
     }
     Logger.log('Successfully synced ' + (json.successCount || 0) + ' rows.');
