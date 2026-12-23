@@ -33,6 +33,7 @@ export default function Dashboard() {
     allLeads,
     todayCallActivities,
     salespeople = [],
+    programs = [],
     assignLead,
     autoDistributeRoundRobin,
     recordJourneyEvent
