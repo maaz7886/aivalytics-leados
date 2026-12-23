@@ -164,7 +164,14 @@ export default async function handler(req, res) {
           });
         }
         const schema = await getFormSchema(formId, accessToken);
-        await upsertMetaLead(rawLead, schema);
+        const saved = await upsertMetaLead(rawLead, schema);
+        if (saved.skipped) {
+          return res.status(200).json({
+            status: 'SKIPPED_OLD_LEAD',
+            reason: saved.reason,
+            lastSyncedAt: new Date().toISOString()
+          });
+        }
         return res.status(200).json({
           status: 'SINGLE_LEAD_SYNCED',
           lastSyncedAt: new Date().toISOString()

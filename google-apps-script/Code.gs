@@ -195,6 +195,7 @@ function collectTabCandidates_(sheet, nowMs, createMissingStatusCols, cursorRow)
     if (
       currentStatus === 'Synced' ||
       currentStatus === 'Duplicate - in review' ||
+      currentStatus === 'Skipped - old lead' ||
       currentStatus.indexOf('Needs attention') === 0
     ) {
       continue;
@@ -238,7 +239,7 @@ function collectTabCandidates_(sheet, nowMs, createMissingStatusCols, cursorRow)
       currentCompany: getVal(currentRow, ['company', 'currentcompany', 'organization']),
       yearsOfExperience: getVal(currentRow, ['experience', 'yearsofexperience', 'workexperience', 'exp']),
       primaryGoal: getVal(currentRow, ['goal', 'primarygoal', 'maingoal', 'objective']),
-      createdTime: getVal(currentRow, ['createdtime', 'date', 'timestamp', 'created_at']) || new Date(nowMs).toISOString()
+      createdTime: getVal(currentRow, ['createdtime', 'date', 'timestamp', 'created_at'])
     };
 
     for (var c = 0; c < headers.length; c++) {
@@ -327,6 +328,17 @@ function applyRowResult_(sheet, statusColIdx, syncedAtColIdx, cand, resObj, nowF
     sheet.getRange(sheetRow, statusColIdx + 1).setValue('Duplicate - in review');
     sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
     return true;
+  }
+  if (resObj && (resObj.status === 'Skipped - old lead' || resObj.status === 'SkippedOld')) {
+    sheet.getRange(sheetRow, statusColIdx + 1).setValue('Skipped - old lead');
+    sheet.getRange(sheetRow, syncedAtColIdx + 1).setValue(nowFormatted);
+    return true;
+  }
+  if (resObj && resObj.status === 'NeedsAttention') {
+    sheet.getRange(sheetRow, statusColIdx + 1).setValue(
+      'Needs attention: ' + (resObj.error || 'No readable created date')
+    );
+    return false;
   }
   if (resObj && resObj.status === 'Error') {
     sheet.getRange(sheetRow, statusColIdx + 1).setValue(

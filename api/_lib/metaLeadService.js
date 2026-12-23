@@ -29,7 +29,31 @@ export function getAllowedFormIds() {
 export const ALLOWED_FORM_IDS = getAllowedFormIds();
 
 export const QUALIFIED_FORM_ID = '1018919600692546';
+export const DEFAULT_IMPORT_LEADS_FROM = '2026-12-24T00:00:00+05:30';
 const SCHEMA_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+export function getImportCutoffMs() {
+  const raw = process.env.LEADOS_IMPORT_LEADS_FROM;
+  const parsed = raw && raw.trim() ? Date.parse(raw.trim()) : NaN;
+  if (Number.isFinite(parsed)) return parsed;
+  return Date.parse(DEFAULT_IMPORT_LEADS_FROM);
+}
+
+export function evaluateImportCutoff(createdTime) {
+  const raw = createdTime === null || createdTime === undefined ? '' : String(createdTime).trim();
+  if (!raw) {
+    return { allowed: false, reason: 'missing_date' };
+  }
+  const createdMs = Date.parse(raw);
+  if (!Number.isFinite(createdMs)) {
+    return { allowed: false, reason: 'unreadable_date' };
+  }
+  const cutoffMs = getImportCutoffMs();
+  if (createdMs < cutoffMs) {
+    return { allowed: false, reason: 'before_cutoff', createdMs, cutoffMs };
+  }
+  return { allowed: true, reason: 'ok', createdMs, cutoffMs };
+}
 
 // In-memory 6-hour TTL cache per warm serverless container
 const memorySchemaCache = new Map();
@@ -563,10 +587,22 @@ export async function recordDuplicateLeadReview(supabase, { source, row, errorMe
  * Map a Meta Graph API lead object into LeadOS Engine's `leads` row and upsert by `meta_lead_id`.
  */
 export async function upsertMetaLead(rawLead, schema) {
-  const supabase = getSupabaseClient();
   const metaLeadId = String(rawLead.id);
   const formId = String(rawLead.form_id || '');
-  const createdTime = rawLead.created_time || new Date().toISOString();
+  const cutoffCheck = evaluateImportCutoff(rawLead.created_time);
+  if (!cutoffCheck.allowed) {
+    return {
+      metaLeadId,
+      formId,
+      createdTime: rawLead.created_time || null,
+      skipped: true,
+      status: 'skipped_old_lead',
+      reason: cutoffCheck.reason
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  const createdTime = new Date(cutoffCheck.createdMs).toISOString();
 
   const { answers, extracted } = normalizeFieldData(rawLead.field_data || [], schema);
   const qual = evaluateQualification(formId, extracted);
@@ -671,6 +707,7 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
 
   const summary = {
     syncedCount: 0,
+    skippedOldCount: 0,
     qualifiedCount: 0,
     unqualifiedCount: 0,
     forms: {},
@@ -684,10 +721,16 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
       const rawLeads = await fetchRecentFormLeads(formId, accessToken, limitPerForm);
 
       let formCount = 0;
+      let formSkippedOld = 0;
       for (const rawLead of rawLeads) {
         try {
           if (!rawLead.form_id) rawLead.form_id = formId;
           const result = await upsertMetaLead(rawLead, schema);
+          if (result.skipped) {
+            formSkippedOld++;
+            summary.skippedOldCount++;
+            continue;
+          }
           formCount++;
           summary.syncedCount++;
           if (result.isQualified === true) summary.qualifiedCount++;
@@ -702,7 +745,7 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
         }
       }
 
-      summary.forms[formId] = { fetched: rawLeads.length, upserted: formCount };
+      summary.forms[formId] = { fetched: rawLeads.length, upserted: formCount, skippedOld: formSkippedOld };
     } catch (err) {
       summary.errors.push({
         formId,

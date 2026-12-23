@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import path from 'node:path';
 import {
   buildDuplicateReviewId,
-  recordDuplicateLeadReview
+  evaluateImportCutoff,
+  getAllowedFormIds,
+  recordDuplicateLeadReview,
+  syncAllAllowedMetaForms,
+  upsertMetaLead
 } from '../api/_lib/metaLeadService.js';
+import metaWebhookHandler from '../api/meta-webhook.js';
+import sheetLeadsHandler from '../api/integrations/sheet-leads.js';
 import {
   AI_PM_PROGRAM_FEE,
   calculateAiPmCommission,
@@ -490,4 +497,229 @@ test('Item 4: revenue counts only recorded payments, tracks missing amounts, and
   assert.equal(calculateAiPmCommission(35000), 3500);
   assert.equal(calculateAiPmCommission(0), 0);
   assert.equal(calculateAiPmCommission(undefined), 0);
+});
+
+test('Import cutoff: evaluateImportCutoff & form 31093985700191503 allowlist', () => {
+  assert.ok(getAllowedFormIds().includes('31093985700191503'));
+  assert.equal(evaluateImportCutoff('2026-12-23T23:59:59+05:30').allowed, false);
+  assert.equal(evaluateImportCutoff('2026-12-23T23:59:59+05:30').reason, 'before_cutoff');
+  assert.equal(evaluateImportCutoff('2026-12-24T00:00:00+05:30').allowed, true);
+  assert.equal(evaluateImportCutoff('2026-12-24T00:00:01+05:30').allowed, true);
+  assert.equal(evaluateImportCutoff('').reason, 'missing_date');
+  assert.equal(evaluateImportCutoff('not-a-date').reason, 'unreadable_date');
+});
+
+function makeMockRes() {
+  const res = {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    setHeader(k, v) {
+      this.headers[k] = v;
+    },
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+    send(payload) {
+      this.body = payload;
+      return this;
+    }
+  };
+  return res;
+}
+
+test('Import cutoff: Meta sync, Meta webhook, and Sheet import skip before-cutoff and ingest at/after cutoff', async () => {
+  const prevEnv = {
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    META_ACCESS_TOKEN: process.env.META_ACCESS_TOKEN,
+    META_APP_SECRET: process.env.META_APP_SECRET,
+    LEADOS_SYNC_API_KEY: process.env.LEADOS_SYNC_API_KEY,
+    LEADOS_IMPORT_LEADS_FROM: process.env.LEADOS_IMPORT_LEADS_FROM
+  };
+  const prevFetch = globalThis.fetch;
+
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+  process.env.META_ACCESS_TOKEN = 'test-meta-token';
+  process.env.META_APP_SECRET = 'test-meta-secret';
+  process.env.LEADOS_SYNC_API_KEY = 'test-sheet-key';
+  delete process.env.LEADOS_IMPORT_LEADS_FROM;
+
+  const ingestedPayloads = [];
+  const graphLeads = {
+    lg_before: {
+      id: 'lg_before',
+      form_id: '31093985700191503',
+      created_time: '2026-12-23T23:59:59+05:30',
+      field_data: [
+        { name: 'full_name', values: ['Before Cutoff'] },
+        { name: 'email', values: ['before@example.com'] },
+        { name: 'phone_number', values: ['+919876500001'] }
+      ]
+    },
+    lg_exact: {
+      id: 'lg_exact',
+      form_id: '31093985700191503',
+      created_time: '2026-12-24T00:00:00+05:30',
+      field_data: [
+        { name: 'full_name', values: ['Exact Cutoff'] },
+        { name: 'email', values: ['exact@example.com'] },
+        { name: 'phone_number', values: ['+919876500002'] }
+      ]
+    },
+    lg_after: {
+      id: 'lg_after',
+      form_id: '31093985700191503',
+      created_time: '2026-12-24T00:00:01+05:30',
+      field_data: [
+        { name: 'full_name', values: ['After Cutoff'] },
+        { name: 'email', values: ['after@example.com'] },
+        { name: 'phone_number', values: ['+919876500003'] }
+      ]
+    }
+  };
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith('https://graph.facebook.com/')) {
+      if (u.includes('fields=questions')) {
+        return new Response(JSON.stringify({ questions: [] }), { status: 200 });
+      }
+      if (u.includes('/31093985700191503/leads')) {
+        return new Response(
+          JSON.stringify({ data: [graphLeads.lg_before, graphLeads.lg_exact, graphLeads.lg_after] }),
+          { status: 200 }
+        );
+      }
+      if (u.includes('/leads')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      for (const id of Object.keys(graphLeads)) {
+        if (u.includes(`/${id}`)) {
+          return new Response(JSON.stringify(graphLeads[id]), { status: 200 });
+        }
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }
+
+    if (u.includes('/rest/v1/rpc/ingest_leados_lead')) {
+      const body = JSON.parse(init.body || '{}');
+      ingestedPayloads.push(body.lead_payload);
+      return new Response(
+        JSON.stringify([{ lead_id: body.lead_payload?.id || 'lead-x', assigned_to: 'Yameen', inserted: true }]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    // Other Supabase REST queries (meta_form_schemas, profiles, leads, lead_timeline, integration_sync_logs)
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  };
+
+  try {
+    // 1. Meta sync (syncAllAllowedMetaForms)
+    const syncSummary = await syncAllAllowedMetaForms();
+    assert.equal(syncSummary.syncedCount, 2);
+    assert.equal(syncSummary.skippedOldCount, 1);
+    assert.deepEqual(
+      ingestedPayloads.map((p) => p.meta_lead_id),
+      ['lg_exact', 'lg_after']
+    );
+
+    // 2. Meta webhook
+    ingestedPayloads.length = 0;
+    const webhookPayload = JSON.stringify({
+      object: 'page',
+      entry: [
+        {
+          changes: [
+            { field: 'leadgen', value: { leadgen_id: 'lg_before', form_id: '31093985700191503' } },
+            { field: 'leadgen', value: { leadgen_id: 'lg_exact', form_id: '31093985700191503' } },
+            { field: 'leadgen', value: { leadgen_id: 'lg_after', form_id: '31093985700191503' } }
+          ]
+        }
+      ]
+    });
+    const sig =
+      'sha256=' + crypto.createHmac('sha256', process.env.META_APP_SECRET).update(webhookPayload).digest('hex');
+    const webhookRes = makeMockRes();
+    await metaWebhookHandler(
+      { method: 'POST', headers: { 'x-hub-signature-256': sig }, body: Buffer.from(webhookPayload, 'utf8') },
+      webhookRes
+    );
+    assert.equal(webhookRes.statusCode, 200);
+    assert.equal(webhookRes.body.processedCount, 2);
+    assert.equal(webhookRes.body.skippedCount, 1);
+    assert.equal(webhookRes.body.skipped[0].leadgenId, 'lg_before');
+    assert.equal(webhookRes.body.skipped[0].reason, 'before_cutoff');
+    assert.deepEqual(
+      ingestedPayloads.map((p) => p.meta_lead_id),
+      ['lg_exact', 'lg_after']
+    );
+
+    // 3. Google Sheet import (sheet-leads.js)
+    ingestedPayloads.length = 0;
+    const sheetRes = makeMockRes();
+    await sheetLeadsHandler(
+      {
+        method: 'POST',
+        headers: { 'x-api-key': 'test-sheet-key' },
+        body: [
+          { rowId: 2, fullName: 'Old Sheet', phone: '9876500011', createdTime: '2026-12-23T23:59:59+05:30' },
+          { rowId: 3, fullName: 'Exact Sheet', phone: '9876500012', createdTime: '2026-12-24T00:00:00+05:30' },
+          { rowId: 4, fullName: 'After Sheet', phone: '9876500013', createdTime: '2026-12-24T00:00:01+05:30' },
+          { rowId: 5, fullName: 'No Date Sheet', phone: '9876500014', createdTime: '' },
+          { rowId: 6, fullName: 'Bad Date Sheet', phone: '9876500015', createdTime: 'not-a-date' }
+        ]
+      },
+      sheetRes
+    );
+    assert.equal(sheetRes.statusCode, 200);
+    const byRow = Object.fromEntries(sheetRes.body.results.map((r) => [r.rowId, r]));
+    assert.equal(byRow[2].status, 'Skipped - old lead');
+    assert.equal(byRow[3].status, 'Synced');
+    assert.equal(byRow[4].status, 'Synced');
+    assert.equal(byRow[5].status, 'NeedsAttention');
+    assert.equal(byRow[6].status, 'NeedsAttention');
+    assert.equal(ingestedPayloads.length, 2);
+  } finally {
+    globalThis.fetch = prevFetch;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('Code.gs treats "Skipped - old lead" and "Needs attention" as final and never falls back to today for missing dates', () => {
+  const initialRows = [
+    ['Full Name', 'Phone', 'Email', 'Created Time', 'LeadOS Sync Status', 'LeadOS Synced At'],
+    ['Old Lead', '9876500021', 'old@example.com', '2026-12-23T23:59:59+05:30', '', ''],
+    ['Missing Date Lead', '9876500022', 'nodate@example.com', '', '', '']
+  ];
+
+  const env = createMockAppsScriptEnv(initialRows, (batch) => {
+    const results = batch.map((r) => {
+      if (r.email === 'nodate@example.com') {
+        assert.equal(r.createdTime, '');
+        return { rowId: r.rowId, status: 'NeedsAttention', error: 'No readable created date' };
+      }
+      return { rowId: r.rowId, status: 'Skipped - old lead' };
+    });
+    return { code: 200, body: { successCount: 0, results } };
+  });
+
+  env.sandbox.syncLeadsToLeadOS();
+  assert.equal(env.rows[1][4], 'Skipped - old lead');
+  assert.equal(env.rows[2][4], 'Needs attention: No readable created date');
+
+  // Second run must skip both rows
+  env.sandbox.syncLeadsToLeadOS();
+  assert.equal(env.apiCalls.length, 1);
 });

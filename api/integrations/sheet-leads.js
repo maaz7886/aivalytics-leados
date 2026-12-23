@@ -3,7 +3,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { recordDuplicateLeadReview, redactSyncErrorMessage } from '../_lib/metaLeadService.js';
+import { evaluateImportCutoff, recordDuplicateLeadReview, redactSyncErrorMessage } from '../_lib/metaLeadService.js';
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
@@ -237,8 +237,24 @@ export default async function handler(req, res) {
 
         const nowIso = new Date().toISOString();
         const rawCreatedTime = pickField(row, ['createdTime', 'created_time', 'timestamp', 'date', 'created_at']);
-        const capturedMs = Date.parse(rawCreatedTime);
-        const capturedAt = Number.isFinite(capturedMs) ? new Date(capturedMs).toISOString() : nowIso;
+        const cutoffCheck = evaluateImportCutoff(rawCreatedTime);
+        if (!cutoffCheck.allowed) {
+          if (cutoffCheck.reason === 'missing_date' || cutoffCheck.reason === 'unreadable_date') {
+            results.push({
+              rowId,
+              status: 'NeedsAttention',
+              error: 'No readable created date'
+            });
+          } else {
+            results.push({
+              rowId,
+              status: 'Skipped - old lead'
+            });
+          }
+          continue;
+        }
+        const capturedMs = cutoffCheck.createdMs;
+        const capturedAt = new Date(capturedMs).toISOString();
 
         // 5. AUTO-ASSIGN LOGIC (Respecting Program Scope & Daily Capacity)
         const eligibleReps = usingFallbackReps

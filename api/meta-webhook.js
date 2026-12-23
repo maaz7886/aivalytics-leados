@@ -107,7 +107,11 @@ export default async function handler(req, res) {
 
           if (!rawLead.form_id) rawLead.form_id = formId;
           const saved = await upsertMetaLead(rawLead, schema);
-          processed.push(saved);
+          if (saved.skipped) {
+            skipped.push({ leadgenId, formId, reason: saved.reason });
+          } else {
+            processed.push(saved);
+          }
         }
       }
 
