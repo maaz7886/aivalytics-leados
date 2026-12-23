@@ -1,5 +1,82 @@
 // src/utils/offeringTemplates.ts
 
+export const AI_PM_PROGRAM_FEE = 68999;
+export const WORKSHOP_PROGRAM_FEE = 6999;
+
+export function getProgramFee(
+  programs: Array<{ id: string; price?: number }> | undefined,
+  programId?: string | null
+): number {
+  const id = (programId || '').toLowerCase();
+  const match = programs?.find((p) => p.id.toLowerCase() === id);
+  if (match && typeof match.price === 'number' && match.price > 0) {
+    return match.price;
+  }
+  if (id === 'workshop-3day' || id === 'ai-builder') {
+    return WORKSHOP_PROGRAM_FEE;
+  }
+  return AI_PM_PROGRAM_FEE;
+}
+
+export function isEnrolledLead(lead: {
+  crmStage?: string;
+  paymentStatus?: string;
+  leadStage?: string;
+  paymentState?: string;
+}): boolean {
+  return (
+    lead.crmStage === 'Converted' ||
+    lead.paymentStatus === 'Paid' ||
+    lead.leadStage === 'Paid / Enrolled' ||
+    lead.paymentState === 'Paid in full'
+  );
+}
+
+/**
+ * Summarize revenue strictly from recorded payments (`amountPaid > 0`).
+ * Never substitutes catalog program fees for missing payment records.
+ */
+export function summarizeRecordedRevenue(
+  leads: Array<{
+    amountPaid?: number | string | null;
+    crmStage?: string;
+    paymentStatus?: string;
+    leadStage?: string;
+    paymentState?: string;
+  }>
+): {
+  totalRecorded: number;
+  recordedCount: number;
+  unrecordedEnrolledCount: number;
+} {
+  let totalRecorded = 0;
+  let recordedCount = 0;
+  let unrecordedEnrolledCount = 0;
+
+  for (const lead of leads) {
+    const paid = Number(lead.amountPaid || 0);
+    const enrolled = isEnrolledLead(lead);
+    if (paid > 0) {
+      totalRecorded += paid;
+      if (enrolled) recordedCount += 1;
+    } else if (enrolled) {
+      unrecordedEnrolledCount += 1;
+    }
+  }
+
+  return { totalRecorded, recordedCount, unrecordedEnrolledCount };
+}
+
+/**
+ * Calculate AI-PM 10% commission strictly from recorded `amountPaid` so
+ * fee updates never retroactively inflate payouts on past enrollments.
+ */
+export function calculateAiPmCommission(amountPaid?: number | string | null): number {
+  const paid = Number(amountPaid || 0);
+  if (paid <= 0) return 0;
+  return Math.round(paid * 0.1);
+}
+
 export interface OfferingDefinition {
   id: 'workshop-3day' | 'ai-pm';
   name: string;
@@ -41,8 +118,8 @@ export const CORE_OFFERINGS: Record<'workshop-3day' | 'ai-pm', OfferingDefinitio
     badge: 'Flagship 3-Month Master Program',
     duration: '3 Months',
     schedule: 'Every Saturday & Sunday (10:00 AM – 1:00 PM IST) + Midweek Strategy Office Hours',
-    price: 49999,
-    regularPrice: 75000,
+    price: AI_PM_PROGRAM_FEE,
+    regularPrice: AI_PM_PROGRAM_FEE,
     description: 'The premier industry-accredited program designed to transform Product & Project Managers into elite AI-Native PMs through 4 recognized industry certifications.',
     certifications: [
       'Certification 1: AI-Native Product Ideation & PRD Engineering',
@@ -132,17 +209,17 @@ Also, I have reserved a 2nd chance seat for you in our next live session on *${n
 }
 
 /**
- * 3. AI-Native PM Program (₹49,999): The 4 Attempts
+ * 3. AI-Native PM Program (₹68,999): The 4 Attempts
  */
 export const AI_PM_PROGRAM_SCRIPT = {
   hook: "Hi [Name], reaching out regarding your profile and career transition into AI Product Management.",
   valuePitch: "Our flagship AI-Native PM program spans 3 months and covers 4 comprehensive industry certifications: from AI PRD Engineering, to Multi-Agent Autonomous Architectures, Data-Driven Evaluation, up to an Executive Production Capstone defense.",
   mentorPitch: "Because this is an intensive cohort with limited seats, we recommend scheduling a 15-minute 1-on-1 strategy call with our founder & Lead Mentor, Maaz, to review your transition roadmap.",
   attempt1Hook: "Hi [Name], reaching out regarding your interest in AI Product Management. Our flagship 3-month AI Native PM program transforms PMs into elite AI product leaders with 4 industry certifications.",
-  attempt1Close: "Tuition is ₹49,999 with 3-month or 6-month no-cost EMI available (starting ₹8,333/mo). Can I share the enrollment link on your WhatsApp?",
+  attempt1Close: "Tuition is ₹68,999, payable in full or in two installments. Can I share the enrollment link on your WhatsApp?",
   attempt2Mentor: "Because this program has high selective standards, let's set up a 15-minute 1-on-1 strategy call with our founder & Lead Mentor, Maaz, to review your transition roadmap.",
   attempt3Webinar: "If you'd like to see the complete curriculum defense and agent architectures first, join our 90-minute Zoom Masterclass this weekend.",
-  attempt4Fallback: "If ₹49,999 or 3 months is too large a commitment right now, you can start with our weekend AI Native Builder Program for ₹6,999. It gives you immediate hands-on agent building skills and counts as credit toward AI-PM later."
+  attempt4Fallback: "If ₹68,999 or 3 months is too large a commitment right now, you can start with our weekend AI Native Builder Program for ₹6,999. It gives you immediate hands-on agent building skills and counts as credit toward AI-PM later."
 };
 
 export function getMentorMeetingWithMaazWhatsApp(leadName: string, meetingTime?: string): string {
@@ -159,7 +236,7 @@ Agenda: Review your background, PM experience, and customized roadmap for transi
 
 export function getAiPmFallbackToBuilderWhatsApp(leadName: string): string {
   const firstName = leadName.split(' ')[0] || leadName;
-  return `Hi ${firstName}! Completely understand that the 3-month AI-PM Master Program (₹49,999) might be a larger commitment than you're looking for right now.
+  return `Hi ${firstName}! Completely understand that the 3-month AI-PM Master Program (₹68,999) might be a larger commitment than you're looking for right now.
 
 As discussed, you can start with our *AI Native Builder Weekend Program* for just *₹6,999*:
 • Friday 7 PM – Sunday 6 PM IST
@@ -185,7 +262,7 @@ Here is the structural overview of the 3-Month curriculum and 4 Industry Certifi
 
 ⏱️ *Duration*: 3 Months (Weekend Interactive Masterclasses + Midweek Strategy Office Hours)
 🎓 *Mentorship*: Weekly 1-on-1 coaching with Maaz & Senior AI Product Leaders
-💳 *Tuition*: ₹49,999 (No-cost EMI starting ₹4,500/month available)
+💳 *Tuition*: ₹68,999 (payable in full or in two installments)
 
 ⚡ *Curriculum Brochure & Enrollment*: https://aivalytics.io/ai-pm-program
 Or reply to this message to schedule your 1-on-1 mentor qualification session!`;

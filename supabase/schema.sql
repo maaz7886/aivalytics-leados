@@ -128,7 +128,7 @@ VALUES
     'ai-pm',
     'AI-Native Project Management',
     '3 Months',
-    49999.00,
+    68999.00,
     '3+ years experience in PM, Operations, Tech, or Business Delivery',
     'Resume positioning for AI-PM roles, 1-on-1 career coaching, top company referrals',
     'Saturdays & Sundays (10:00 AM - 1:00 PM IST)',

@@ -16,7 +16,9 @@ import {
   getSpeedToLead,
   isStuck
 } from '../utils/leadJourney';
-import { TrendingUp, IndianRupee, Target, Award, BarChart3, PieChart as PieChartIcon } from 'lucide-react';
+import { CORE_OFFERINGS, summarizeRecordedRevenue } from '../utils/offeringTemplates';
+import { downloadCsv, downloadPdfReport } from '../utils/exportUtils';
+import { TrendingUp, IndianRupee, Target, Award, BarChart3, PieChart as PieChartIcon, Download, FileText } from 'lucide-react';
 
 const Card = ({
   title,
@@ -37,8 +39,22 @@ const Card = ({
 );
 
 export default function Analytics() {
-  const { leads, allLeads, currentUser } = useApp();
+  const { leads, allLeads, currentUser, programs } = useApp();
   const pool = currentUser?.role === 'Salesperson' ? leads : (allLeads || leads);
+
+  const resolveFee = (programId?: string, programName?: string): number => {
+    const match = programs.find(
+      (p) => p.id === programId || (programName && p.name.toLowerCase() === programName.toLowerCase())
+    );
+    if (match?.price) return match.price;
+    const lower = `${programId || ''} ${programName || ''}`.toLowerCase();
+    if (lower.includes('fellowship')) return 99999;
+    if (lower.includes('gtm')) return 54999;
+    if (lower.includes('builder') || lower.includes('workshop') || lower.includes('3day')) {
+      return CORE_OFFERINGS['workshop-3day'].price;
+    }
+    return CORE_OFFERINGS['ai-pm'].price;
+  };
 
   const totalLeads = pool.length;
   const contacted = pool.filter(
@@ -93,28 +109,22 @@ export default function Analytics() {
   const pipelineRevenue = pool.reduce((sum, l) => {
     const paid = Number(l.amountPaid || 0);
     if (paid > 0) return sum + paid;
+    const fee = resolveFee(l.programId, l.programName);
     if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') {
-      return sum + (l.programId === 'ai-fellowship' ? 99999 : l.programId === 'ai-gtm' ? 54999 : 49999);
+      return sum + fee;
     }
     if (l.crmStage === 'Qualified' || l.crmStage === 'Details Sent on WhatsApp') {
-      return sum + (l.programId === 'ai-fellowship' ? 99999 : l.programId === 'ai-gtm' ? 54999 : 49999) * 0.5;
+      return sum + fee * 0.5;
     }
     return sum;
   }, 0);
 
-  const collectedRevenue = pool.reduce((sum, l) => {
-    const paid = Number(l.amountPaid || 0);
-    if (paid > 0) return sum + paid;
-    if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') {
-      return sum + (l.programId === 'ai-fellowship' ? 99999 : l.programId === 'ai-gtm' ? 54999 : 49999);
-    }
-    return sum;
-  }, 0);
+  const { totalRecorded: collectedRevenue, recordedCount, unrecordedEnrolledCount } = summarizeRecordedRevenue(pool);
 
   const winRate = totalLeads > 0 && converted > 0 ? `${((converted / totalLeads) * 100).toFixed(1)}%` : '0.0%';
-  const avgDealValue = converted > 0
-    ? `₹${Math.round(collectedRevenue / converted).toLocaleString('en-IN')}`
-    : '₹49,999';
+  const avgDealValue = recordedCount > 0
+    ? `₹${Math.round(collectedRevenue / recordedCount).toLocaleString('en-IN')}`
+    : 'Amount not recorded';
 
   // Dynamic Campaign Attribution from Live Database
   const campaignMap = new Map<string, { leads: number; qualified: number; customers: number; revenue: number }>();
@@ -125,7 +135,8 @@ export default function Analytics() {
     if (l.crmStage === 'Qualified' || l.crmStage === 'Details Sent on WhatsApp') entry.qualified++;
     if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') {
       entry.customers++;
-      entry.revenue += (l.programId === 'ai-fellowship' ? 99999 : l.programId === 'ai-gtm' ? 54999 : 49999);
+      const paid = Number(l.amountPaid || 0);
+      if (paid > 0) entry.revenue += paid;
     }
     campaignMap.set(camp, entry);
   });
@@ -144,28 +155,61 @@ export default function Analytics() {
     };
   });
 
-  // Dynamic Lost Lead Analysis from Candidate Qualification & Stage Data
-  const priceObjection = pool.filter((l) => (l.investment && l.investment.includes('budget')) || (l.objection && l.objection.includes('budget'))).length || 1;
-  const skillsObjection = pool.filter((l) => (l.blocker && l.blocker.includes('skills')) || (l.mainChallenge && l.mainChallenge.includes('skills'))).length || 1;
-  const timingObjection = pool.filter((l) => l.expectedTimeline && (l.expectedTimeline.includes('6_months') || l.expectedTimeline.includes('later'))).length || 1;
-  const ghosted = pool.filter((l) => l.crmStage === 'Did Not Pick The Call' || (l.numberOfCalls && l.numberOfCalls > 2)).length || 1;
-  const unqual = pool.filter((l) => l.crmStage === 'Unqualified' || (l.yearsOfExperience && l.yearsOfExperience < 2)).length || 1;
+  // Dynamic Lost Lead Analysis from Candidate Qualification & Exit Data (real counts, no fake fallback)
+  const priceObjection = pool.filter(
+    (l) =>
+      l.exitReason === 'No budget' ||
+      (l.investment && l.investment.toLowerCase().includes('budget')) ||
+      (l.objection && l.objection.toLowerCase().includes('budget'))
+  ).length;
+  const skillsObjection = pool.filter(
+    (l) =>
+      l.exitReason === 'No need' ||
+      (l.blocker && l.blocker.toLowerCase().includes('skills')) ||
+      (l.mainChallenge && l.mainChallenge.toLowerCase().includes('skills'))
+  ).length;
+  const timingObjection = pool.filter(
+    (l) =>
+      l.exitReason === 'Not now — timing' ||
+      l.exitReason === 'Wait for next batch' ||
+      (l.expectedTimeline && (l.expectedTimeline.includes('6_months') || l.expectedTimeline.includes('later')))
+  ).length;
+  const ghosted = pool.filter(
+    (l) =>
+      l.exitReason === 'No contact after 6 calls' ||
+      l.exitReason === 'Replied 2 or 3 to close-the-file' ||
+      l.crmStage === 'Did Not Pick The Call'
+  ).length;
+  const unqual = pool.filter(
+    (l) =>
+      l.exitReason === 'Wrong programme' ||
+      l.exitReason === 'Invalid number' ||
+      l.crmStage === 'Unqualified' ||
+      l.crmStage === 'Not Interested'
+  ).length;
 
   const totalReasons = priceObjection + skillsObjection + timingObjection + ghosted + unqual;
 
-  const lostReasons = [
-    { name: 'Price / Budget Mismatch', value: Math.round((priceObjection / totalReasons) * 100) },
-    { name: 'Irrelevant Skills Uncertainty', value: Math.round((skillsObjection / totalReasons) * 100) },
-    { name: 'Timing / Delayed Cohort', value: Math.round((timingObjection / totalReasons) * 100) },
-    { name: 'Unreachable / Did Not Pick', value: Math.round((ghosted / totalReasons) * 100) },
-    { name: 'Experience Unqualified', value: Math.round((unqual / totalReasons) * 100) },
-  ];
+  const lostReasons = totalReasons > 0
+    ? [
+        { name: 'Price / Budget Mismatch', value: Math.round((priceObjection / totalReasons) * 100) },
+        { name: 'No Need / Skills Fit', value: Math.round((skillsObjection / totalReasons) * 100) },
+        { name: 'Timing / Next Batch', value: Math.round((timingObjection / totalReasons) * 100) },
+        { name: 'Unreachable / Close-File', value: Math.round((ghosted / totalReasons) * 100) },
+        { name: 'Wrong Programme / Invalid', value: Math.round((unqual / totalReasons) * 100) }
+      ].filter((r) => r.value > 0)
+    : [];
 
   const COLORS = ['#B42318', '#D97706', '#6B6B66', '#3B4BDB', '#7C3AED'];
 
   const metricCards = [
     { label: 'Pipeline Revenue', value: `₹${Math.round(pipelineRevenue).toLocaleString('en-IN')}`, icon: TrendingUp, badge: 'Active Pipeline' },
-    { label: 'Collected Revenue', value: `₹${Math.round(collectedRevenue).toLocaleString('en-IN')}`, icon: IndianRupee, badge: 'Realized' },
+    {
+      label: 'Collected Revenue',
+      value: `₹${Math.round(collectedRevenue).toLocaleString('en-IN')}`,
+      icon: IndianRupee,
+      badge: unrecordedEnrolledCount > 0 ? `${unrecordedEnrolledCount} enrolled with no amount` : 'Recorded Payments'
+    },
     { label: 'Avg Deal Value', value: avgDealValue, icon: Target, badge: 'Per Cohort' },
     { label: 'Conversion / Win Rate', value: winRate, icon: Award, badge: `${converted} converted` }
   ];
@@ -254,15 +298,99 @@ export default function Analytics() {
     { name: 'Nurture', count: journeyCounts.Nurture }
   ];
 
+  const handleExportWeeklyCsv = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    downloadCsv(
+      `leados_weekly_funnel_report_${dateStamp}.csv`,
+      ['Metric', 'Value'],
+      [
+        ['Total Leads', totalLeads],
+        ['Median Speed-to-Lead (mins)', medianSpeedMins],
+        ['Avg Speed-to-Lead (mins)', avgSpeedMins],
+        ['Contact Rate (%)', journeyContactRate],
+        ['Qualified Rate (%)', journeyQualifiedRate],
+        ['Close Rate (Won / Pitched) (%)', journeyCloseRate],
+        ['Average Days In Funnel', avgDaysInFunnel],
+        ['Leads Stuck > 10 Days', stuck10Count],
+        ['Collected Revenue (INR)', collectedRevenue],
+        ['Weighted Pipeline Value (INR)', Math.round(pipelineRevenue)],
+        ...journeyBarData.map((b) => [`Funnel Status - ${b.name}`, b.count]),
+        ...topDisqReasons.map(([r, c]) => [`Top Disqualified Reason - ${r}`, c]),
+        ...topNurtureReasons.map(([r, c]) => [`Top Nurture Reason - ${r}`, c])
+      ]
+    );
+  };
+
+  const handleExportWeeklyPdf = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    downloadPdfReport(`leados_weekly_funnel_report_${dateStamp}.pdf`, {
+      title: 'AIValytics LeadOS - Weekly 10-Day Funnel & Revenue Report',
+      subtitle: `Scope: ${pool.length} leads | Collected Revenue: INR ${collectedRevenue.toLocaleString('en-IN')}`,
+      sections: [
+        {
+          heading: 'Weekly 7 Core Numbers (Lead Journey)',
+          lines: [
+            `1. Median Speed-to-Lead (form to 1st call): ${medianSpeedMins} min (Avg: ${avgSpeedMins} min)`,
+            `2. Contact Rate (spoken to / new leads): ${journeyContactRate}%`,
+            `3. Qualified Rate (fit / spoken to): ${journeyQualifiedRate}%`,
+            `4. Close Rate (Won / Pitched): ${journeyCloseRate}%`,
+            `5. Average Days in Funnel (target <= 10): ${avgDaysInFunnel} days`,
+            `6. Leads Stuck > 10 Days (target 0): ${stuck10Count}`,
+            `7. Won Enrollments: ${journeyCounts.Won} | Disqualified: ${journeyCounts.Disqualified} | Nurture: ${journeyCounts.Nurture}`
+          ]
+        },
+        {
+          heading: '8-Status Distribution',
+          lines: journeyBarData.map((b) => `${b.name}: ${b.count}`)
+        },
+        {
+          heading: 'Top 3 Disqualified Reasons',
+          lines:
+            topDisqReasons.length > 0
+              ? topDisqReasons.map(([r, c], i) => `${i + 1}. ${r} (${c})`)
+              : ['None recorded']
+        },
+        {
+          heading: 'Top 3 Nurture Reasons',
+          lines:
+            topNurtureReasons.length > 0
+              ? topNurtureReasons.map(([r, c], i) => `${i + 1}. ${r} (${c})`)
+              : ['None recorded']
+        }
+      ]
+    });
+  };
+
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6 pb-12 bg-white text-[#1F1F1D]">
-      <div>
-        <h1 className="text-[20px] font-semibold text-[#1F1F1D] tracking-tight">
-          Reports & Analytics
-        </h1>
-        <p className="text-[13px] text-[#6B6B66] mt-0.5">
-          Live synchronized funnel metrics, real-time campaign attribution, and candidate objection analysis.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[20px] font-semibold text-[#1F1F1D] tracking-tight">
+            Reports & Analytics
+          </h1>
+          <p className="text-[13px] text-[#6B6B66] mt-0.5">
+            Live synchronized funnel metrics, real-time campaign attribution, and candidate objection analysis.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportWeeklyCsv}
+            className="h-8 px-3 text-xs font-medium bg-white border border-[#E6E6E3] hover:bg-[#F7F7F5] text-[#1F1F1D] rounded-md flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Weekly CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportWeeklyPdf}
+            className="h-8 px-3 text-xs font-semibold bg-[#3B4BDB] hover:bg-[#2F3DB8] text-white rounded-md flex items-center gap-1.5"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Export Weekly PDF</span>
+          </button>
+        </div>
       </div>
 
       {/* 4 KPI Summary Cards */}
@@ -312,42 +440,50 @@ export default function Analytics() {
           </div>
         </Card>
 
-        <Card title="Candidate Objection Analysis (Lost Reasons)" icon={PieChartIcon}>
-          <div className="h-64 flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={lostReasons}
-                  innerRadius={60}
-                  outerRadius={84}
-                  paddingAngle={4}
-                  dataKey="value"
-                >
-                  {lostReasons.map((_, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    borderColor: '#E6E6E3',
-                    borderRadius: '6px',
-                    fontSize: '12px',
-                    color: '#1F1F1D'
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-4 pt-3 border-t border-[#E6E6E3]">
-            {lostReasons.map((r, i) => (
-              <div key={r.name} className="flex items-center gap-2 text-[12px] font-medium text-[#1F1F1D]">
-                <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: COLORS[i] }} />
-                <span className="truncate">{r.name}</span>
-                <span className="ml-auto text-[#6B6B66] tabular-nums font-mono">{r.value}%</span>
+        <Card title="Candidate Objection Analysis (Lost / Exit Reasons)" icon={PieChartIcon}>
+          {lostReasons.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-[13px] text-[#6B6B66]">
+              No Disqualified or Nurture exit reasons logged yet.
+            </div>
+          ) : (
+            <>
+              <div className="h-64 flex items-center justify-center">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={lostReasons}
+                      innerRadius={60}
+                      outerRadius={84}
+                      paddingAngle={4}
+                      dataKey="value"
+                    >
+                      {lostReasons.map((_, index) => (
+                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#FFFFFF',
+                        borderColor: '#E6E6E3',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        color: '#1F1F1D'
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
               </div>
-            ))}
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-4 pt-3 border-t border-[#E6E6E3]">
+                {lostReasons.map((r, i) => (
+                  <div key={r.name} className="flex items-center gap-2 text-[12px] font-medium text-[#1F1F1D]">
+                    <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: COLORS[i % COLORS.length] }} />
+                    <span className="truncate">{r.name}</span>
+                    <span className="ml-auto text-[#6B6B66] tabular-nums font-mono">{r.value}%</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </Card>
       </div>
 

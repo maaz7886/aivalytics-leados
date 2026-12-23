@@ -1,5 +1,5 @@
 // src/components/LostReasonModal.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button } from './ui/Button';
 import { X, AlertTriangle, Archive } from 'lucide-react';
 import { DISQUALIFIED_REASONS, NURTURE_REASONS } from '../utils/leadJourney';
@@ -24,7 +24,6 @@ export const ExitReasonModal: React.FC<ExitReasonModalProps> = ({
   onConfirm
 }) => {
   const reasons = mode === 'Nurture' ? NURTURE_REASONS : DISQUALIFIED_REASONS;
-  const [selectedMode, setSelectedMode] = useState<ExitMode>(mode);
   const [reason, setReason] = useState<string>(defaultReason || reasons[0]);
   const [notes, setNotes] = useState('');
   const [revisitDate, setRevisitDate] = useState(() => {
@@ -32,11 +31,13 @@ export const ExitReasonModal: React.FC<ExitReasonModalProps> = ({
     return d.toISOString().substring(0, 10);
   });
 
-  if (selectedMode !== mode) {
-    setSelectedMode(mode);
+  useEffect(() => {
+    if (!isOpen) return;
     setReason(defaultReason || reasons[0]);
     setNotes('');
-  }
+    const d = new Date(Date.now() + 45 * 86400000);
+    setRevisitDate(d.toISOString().substring(0, 10));
+  }, [isOpen, mode, defaultReason, reasons]);
 
   if (!isOpen) return null;
 

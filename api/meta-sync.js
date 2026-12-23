@@ -7,7 +7,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import {
-  ALLOWED_FORM_IDS,
+  getAllowedFormIds,
   META_AD_ACCOUNT_ID,
   META_PAGE_ID,
   fetchMetaLeadById,
@@ -18,7 +18,10 @@ import {
   upsertMetaLead
 } from './_lib/metaLeadService.js';
 
-const ADMIN_EMAIL = 'maazapatel123@gmail.com';
+const ADMIN_EMAILS = new Set([
+  'maazapatel123@gmail.com',
+  'naeemnaikwadi32@gmail.com'
+]);
 
 function matchesCronSecret(token) {
   const secret = process.env.CRON_SECRET;
@@ -33,10 +36,21 @@ async function isAdminSession(token) {
   if (!token) return false;
 
   try {
-    const { data, error } = await getSupabaseClient().auth.getUser(token);
-    return !error &&
-      Boolean(data.user?.email_confirmed_at) &&
-      data.user.email?.toLowerCase() === ADMIN_EMAIL;
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data.user?.email_confirmed_at) return false;
+
+    const email = data.user.email?.toLowerCase();
+    if (!email) return false;
+    if (ADMIN_EMAILS.has(email)) return true;
+
+    const { data: rosterRow } = await supabase
+      .from('leados_access_roster')
+      .select('role')
+      .eq('email', email)
+      .maybeSingle();
+
+    return rosterRow?.role === 'admin';
   } catch {
     return false;
   }
@@ -67,7 +81,16 @@ function authenticatedSyncErrors(summary) {
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Vary', 'Origin');
+  const origin = req.headers?.origin;
+  const isAllowedOrigin =
+    typeof origin === 'string' &&
+    (/^https:\/\/([a-z0-9-]+\.)*aivalytics-leados\.vercel\.app$/i.test(origin) ||
+      /^https:\/\/[a-z0-9-]+-[a-z0-9-]+\.vercel\.app$/i.test(origin) ||
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin));
+  if (isAllowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
@@ -85,7 +108,7 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'POST' && !(await isAdminSession(token))) {
-    return res.status(401).json({ error: 'Sign in with the LeadOS owner’s verified Supabase account to sync Meta leads.' });
+    return res.status(401).json({ error: 'Sign in with an authorized LeadOS administrator account to sync Meta leads.' });
   }
 
   // GET status (or cron execution)
@@ -113,7 +136,7 @@ export default async function handler(req, res) {
       webhookConfigured: Boolean(process.env.META_APP_SECRET && process.env.META_WEBHOOK_VERIFY_TOKEN),
       adAccountId: META_AD_ACCOUNT_ID,
       pageId: META_PAGE_ID,
-      allowedForms: ALLOWED_FORM_IDS,
+      allowedForms: getAllowedFormIds(),
       lastSyncedAt,
       lastSyncSummary
     });
@@ -134,20 +157,31 @@ export default async function handler(req, res) {
       if (body.leadgenId) {
         const rawLead = await fetchMetaLeadById(String(body.leadgenId), accessToken);
         const formId = String(rawLead.form_id || body.formId || '');
-        if (!ALLOWED_FORM_IDS.includes(formId)) {
+        const allowedFormIds = getAllowedFormIds();
+        if (!allowedFormIds.includes(formId)) {
           return res.status(400).json({
-            error: `Lead form_id "${formId}" is not in ALLOWED_FORM_IDS (${ALLOWED_FORM_IDS.join(', ')})`
+            error: `Lead form_id "${formId}" is not in META_ALLOWED_FORM_IDS (${allowedFormIds.join(', ')})`
           });
         }
         const schema = await getFormSchema(formId, accessToken);
-        await upsertMetaLead(rawLead, schema);
+        const saved = await upsertMetaLead(rawLead, schema);
+        if (saved.skipped) {
+          return res.status(200).json({
+            status: 'SKIPPED_OLD_LEAD',
+            reason: saved.reason,
+            lastSyncedAt: new Date().toISOString()
+          });
+        }
         return res.status(200).json({
           status: 'SINGLE_LEAD_SYNCED',
           lastSyncedAt: new Date().toISOString()
         });
       }
 
-      const limitPerForm = Number(body.limitPerForm || 100);
+      const rawLimit = Number(body.limitPerForm ?? 100);
+      const limitPerForm = Number.isFinite(rawLimit)
+        ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+        : 100;
       const summary = await syncAllAllowedMetaForms({ limitPerForm });
 
       return res.status(200).json({

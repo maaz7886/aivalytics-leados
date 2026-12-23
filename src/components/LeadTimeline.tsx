@@ -136,11 +136,15 @@ export default function LeadTimeline({ lead }: Props) {
 
     // 4. Conversion or Payment
     if (lead.paymentStatus === 'Paid' || lead.crmStage === 'Converted') {
+      const paid = Number(lead.amountPaid || 0);
       combinedEvents.push({
         id: `synth-paid-${lead.id}`,
         type: 'payment_recorded',
         title: 'Payment Received / Program Enrolled',
-        description: `Enrolled in ${lead.programName || 'AI Program'} - Amount: ₹${(lead.amountPaid || 49999).toLocaleString('en-IN')}`,
+        description:
+          paid > 0
+            ? `Enrolled in ${lead.programName || 'AI Program'} - Amount: ₹${paid.toLocaleString('en-IN')}`
+            : `Enrolled in ${lead.programName || 'AI Program'} - Amount not recorded`,
         performedBy: lead.assignedSalesperson || 'Sales Rep',
         timestamp: lead.lastContacted || new Date().toISOString(),
         icon: '💳',

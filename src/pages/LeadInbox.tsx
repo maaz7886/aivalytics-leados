@@ -20,6 +20,13 @@ export default function LeadInbox() {
     currentUser
   } = useApp();
 
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [targetRep, setTargetRep] = useState<string>('');
+  const [selectedLeadForDetail, setSelectedLeadForDetail] = useState<Lead | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [programFilter, setProgramFilter] = useState('All');
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
   // Rule: Unassigned lead triage inbox is only accessible to Admin
   if (currentUser?.role === 'Salesperson') {
     return <Navigate to="/today" replace />;
@@ -40,13 +47,6 @@ export default function LeadInbox() {
       const timeB = new Date(b.dateCaptured || b.createdTime || 0).getTime();
       return timeB - timeA;
     });
-
-  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
-  const [targetRep, setTargetRep] = useState<string>('');
-  const [selectedLeadForDetail, setSelectedLeadForDetail] = useState<Lead | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [programFilter, setProgramFilter] = useState('All');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const activeReps = salespeople.filter((s) => s.status === 'Active');
 

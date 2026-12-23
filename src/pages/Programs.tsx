@@ -129,7 +129,7 @@ export default function Programs() {
             2. AI Native Project Management
           </h3>
           <p className="text-[12px] text-[#6B6B66] mt-1 line-clamp-2">
-            Comprehensive multi-agent career transformation with No-Cost EMI from ₹8,333/month.
+            Comprehensive multi-agent career transformation · Payable in full or in two installments.
           </p>
           <div className="mt-3 pt-2 border-t border-[#E6E6E3] flex justify-between text-[11px] text-[#6B6B66]">
             <span>Active Pipeline:</span>
@@ -248,7 +248,7 @@ export default function Programs() {
                 AI-Native Project Management Program (₹{aiPmDef.price.toLocaleString('en-IN')})
               </h2>
               <p className="text-[12px] text-[#6B6B66]">
-                Comprehensive 10-week career transformation · 1-on-1 mentor guidance · No-Cost EMI from ₹8,333/mo
+                Comprehensive 10-week career transformation · 1-on-1 mentor guidance · Payable in full or in two installments
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -267,8 +267,8 @@ export default function Programs() {
               </h3>
               <div className="space-y-2 text-[12px]">
                 <div className="p-3 bg-[#F7F7F5] border border-[#E6E6E3] rounded-md space-y-1">
-                  <div className="font-semibold text-[#1F1F1D]">Attempt 1: Sell on the Call (₹49,999)</div>
-                  <p className="text-[#6B6B66] text-[11px]">Position salary uplift and offer 3-month or 6-month No-Cost EMI from ₹8,333/month.</p>
+                  <div className="font-semibold text-[#1F1F1D]">Attempt 1: Sell on the Call (₹{aiPmDef.price.toLocaleString('en-IN')})</div>
+                  <p className="text-[#6B6B66] text-[11px]">Position salary uplift and offer payment in full or in two installments.</p>
                 </div>
                 <div className="p-3 bg-[#F7F7F5] border border-[#E6E6E3] rounded-md space-y-1">
                   <div className="font-semibold text-[#1F1F1D]">Attempt 2: 1-on-1 Mentor Session with Maaz</div>

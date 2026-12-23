@@ -26,3 +26,7 @@ dist-ssr
 *.sln
 *.sw?
 .env*
+*.env
+!.env.example
+leads_dataset.csv
+scratch/

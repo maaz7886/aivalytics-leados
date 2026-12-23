@@ -63,8 +63,8 @@ interface DataTableProps {
   onUpdateStage: (leadId: string, stage: Stage) => void;
   onUpdateOwner: (leadId: string, ownerName: string) => void;
   onUpdateTemperature: (leadId: string, temp: 'Hot' | 'Warm' | 'Cold') => void;
-  // Lost modal callback
-  onRequestLostReason: (lead: Lead) => void;
+  // Lost / exit modal callback
+  onRequestLostReason: (lead: Lead, exitMode?: 'Disqualified' | 'Nurture') => void;
   // Customization
   visibleColumns?: string[];
   columnWidths?: Record<string, number>;
@@ -620,8 +620,8 @@ export const DataTable: React.FC<DataTableProps> = ({
                                   value={lead.crmStage}
                                   onChange={(e) => {
                                     const newStage = e.target.value as Stage;
-                                    if (newStage === 'Lost') {
-                                      onRequestLostReason(lead);
+                                    if (newStage === 'Lost' || newStage === 'Unqualified' || newStage === 'Nurture') {
+                                      onRequestLostReason(lead, newStage === 'Nurture' ? 'Nurture' : 'Disqualified');
                                     } else if (newStage === 'Converted' && !isAdmin) {
                                       alert('Enrolled is set automatically when payment is verified.');
                                     } else {
@@ -631,19 +631,16 @@ export const DataTable: React.FC<DataTableProps> = ({
                                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                                 >
                                   <option value="New Lead">New Lead</option>
-                                  <option value="Call Pending">Call Pending</option>
-                                  <option value="Connected">Connected</option>
-                                  <option value="Interested">Interested</option>
+                                  <option value="Contacting">Contacting</option>
+                                  <option value="Qualified">Qualified</option>
+                                  <option value="Pitched">Pitched</option>
                                   <option value="Follow-Up 1">Follow-Up 1</option>
                                   <option value="Follow-Up 2">Follow-Up 2</option>
                                   <option value="Follow-Up 3">Follow-Up 3</option>
-                                  <option value="Qualified">Qualified</option>
-                                  <option value="Payment Discussion">Payment Discussion</option>
-                                  <option value="Payment Pending">Payment Pending</option>
-                                  <option value="Converted">Enrolled (Converted)</option>
+                                  <option value="Converted">Won (Converted)</option>
+                                  <option value="Unqualified">Disqualified (Unqualified)</option>
+                                  <option value="Nurture">Nurture</option>
                                   <option value="Lost">Lost</option>
-                                  <option value="Not Interested">Not Interested</option>
-                                  <option value="Unqualified">Unqualified</option>
                                 </select>
                               </div>
                             </td>

@@ -1,7 +1,8 @@
 // src/pages/Dashboard.tsx
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 import type { Lead, Stage } from '../types';
 import { SidePanel } from '../components/ui/SidePanel';
 import { LeadPanel } from '../components/LeadPanel';
@@ -10,7 +11,8 @@ import { Button } from '../components/ui/Button';
 import MetaLeadSimulatorModal from '../components/MetaLeadSimulatorModal';
 import { ExitReasonModal, type ExitMode } from '../components/LostReasonModal';
 import { formatPhoneNumber } from '../utils/tableFormatters';
-import { isStuck, getDaysInFunnel, getJourneyStatus } from '../utils/leadJourney';
+import { isStuck, getDaysInFunnel, getJourneyStatus, isJourneyExited } from '../utils/leadJourney';
+import { getProgramFee, summarizeRecordedRevenue, WORKSHOP_PROGRAM_FEE } from '../utils/offeringTemplates';
 import {
   Users,
   AlertCircle,
@@ -31,9 +33,9 @@ export default function Dashboard() {
     allLeads,
     todayCallActivities,
     salespeople = [],
+    programs = [],
     assignLead,
     autoDistributeRoundRobin,
-    logCall,
     recordJourneyEvent
   } = useApp();
   const navigate = useNavigate();
@@ -42,6 +44,53 @@ export default function Dashboard() {
   const [selectedCohort, setSelectedCohort] = useState<'all' | 'ai-pm' | 'ai-builder' | 'ai-gtm'>('all');
   const [eveningSelectedIds, setEveningSelectedIds] = useState<string[]>([]);
   const [eveningExitMode, setEveningExitMode] = useState<ExitMode | null>(null);
+  const [duplicateReviews, setDuplicateReviews] = useState<
+    Array<{
+      id: string;
+      source: string;
+      full_name: string;
+      email: string;
+      phone: string;
+      matched_lead_ids: string[];
+      created_at: string;
+    }>
+  >([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadDupReviews = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('duplicate_lead_reviews')
+          .select('id, source, full_name, email, phone, matched_lead_ids, created_at')
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false })
+          .limit(20);
+        if (!error && active && Array.isArray(data)) {
+          setDuplicateReviews(data);
+        }
+      } catch {
+        // Non-fatal if table not yet migrated
+      }
+    };
+    loadDupReviews();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleResolveDuplicateReview = async (reviewId: string) => {
+    const { error } = await supabase
+      .from('duplicate_lead_reviews')
+      .update({ status: 'resolved', resolved_at: new Date().toISOString() })
+      .eq('id', reviewId);
+    if (error) {
+      showDashboardToast(`Failed to mark review resolved: ${error.message}`);
+      return;
+    }
+    setDuplicateReviews((prev) => prev.filter((r) => r.id !== reviewId));
+    showDashboardToast('Duplicate review marked resolved.');
+  };
 
   // Side Panel state
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -74,19 +123,20 @@ export default function Dashboard() {
   });
 
   // --- 1. EXCEPTION CENTER DATA ---
-  // A. Untouched Leads (>24h SLA breach)
-  const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  // A. Untouched Leads (>1h max Speed-to-Lead breach, active leads only)
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
   const untouchedLeads = leadsPool.filter((l) => {
+    if (isJourneyExited(l)) return false;
     if ((l.numberOfCalls || 0) > 0 || (l.lastContacted && l.lastContacted !== 'Not Contacted')) return false;
-    if (['Not Interested', 'Unqualified', 'Converted', 'Lost', 'Closed Lost'].includes(l.crmStage)) return false;
     const t = l.assignedAt || l.dateCaptured || l.createdTime;
-    return !t || new Date(t) <= twentyFourHoursAgo;
+    return !t || new Date(t) <= oneHourAgo;
   });
 
-  // B. Overdue Follow-ups across all reps
+  // B. Overdue Follow-ups across all active reps
   const overdueFollowUps = leadsPool.filter((l) => {
-    if (['Not Interested', 'Unqualified', 'Converted', 'Lost', 'Closed Lost'].includes(l.crmStage)) return false;
-    const isOverdueFollowUp = l.nextFollowUp && l.nextFollowUp.substring(0, 10) < todayStr;
+    if (isJourneyExited(l)) return false;
+    const due = l.nextStepAt || l.nextTask?.dueDateTime || l.nextFollowUp;
+    const isOverdueFollowUp = due && due.substring(0, 10) < todayStr;
     const isOverdueTask =
       l.nextTask &&
       !l.nextTask.completionStatus?.toLowerCase().includes('complete') &&
@@ -96,16 +146,11 @@ export default function Dashboard() {
 
   // C. Unassigned Leads (Ad leads waiting for routing)
   const unassignedLeads = leadsPool.filter(
-    (l) => !l.assignedSalesperson || l.assignedSalesperson === 'Unassigned'
+    (l) => !isJourneyExited(l) && (!l.assignedSalesperson || l.assignedSalesperson === 'Unassigned')
   );
 
-  // D. Stuck in Stage (>5 days without progression)
-  const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
-  const stuckLeads = leadsPool.filter((l) => {
-    if (['New Lead', 'Not Interested', 'Unqualified', 'Converted', 'Lost', 'Closed Lost'].includes(l.crmStage)) return false;
-    const t = l.lastContacted || l.dateCaptured;
-    return t && new Date(t) <= fiveDaysAgo;
-  });
+  // D. Stuck in Funnel (>10 days or active without Next Step + Date/Time)
+  const stuckLeads = leadsPool.filter((l) => isStuck(l).stuck);
 
   // E. Payment Pending Anomalies (Link sent but unpaid after 48h)
   const paymentPendingLeads = leadsPool.filter((l) => {
@@ -152,15 +197,15 @@ export default function Dashboard() {
     (l.programName || '').toLowerCase().includes('workshop')
   );
 
-  const collectedRevenue =
-    enrolledAiPm.length * 49999 +
-    enrolledAiBuilder.length * 6999 +
-    (enrolledLeads.length - enrolledAiPm.length - enrolledAiBuilder.length) * 34999;
+  const aiPmFee = getProgramFee(programs, 'ai-pm');
+  const aiBuilderFee = WORKSHOP_PROGRAM_FEE;
+
+  const { totalRecorded: collectedRevenue, unrecordedEnrolledCount } = summarizeRecordedRevenue(filteredLeads);
 
   const pipelinePotentialValue = filteredLeads.reduce((acc, l) => {
     if (l.crmStage === 'Converted' || l.paymentStatus === 'Paid') return acc;
-    const isAiPm = (l.programName || '').toLowerCase().includes('pm');
-    const dealSize = isAiPm ? 49999 : 6999;
+    const isAiPm = (l.programName || '').toLowerCase().includes('pm') || l.programId === 'ai-pm';
+    const dealSize = isAiPm ? aiPmFee : aiBuilderFee;
     const weight =
       l.crmStage === 'Payment Pending' ? 0.8 :
       l.crmStage === 'Qualified' ? 0.4 :
@@ -270,7 +315,7 @@ export default function Dashboard() {
             {(
               [
                 { id: 'all', label: 'All Cohorts' },
-                { id: 'ai-pm', label: 'AI-PM (₹49,999)' },
+                { id: 'ai-pm', label: `AI-PM (₹${aiPmFee.toLocaleString('en-IN')})` },
                 { id: 'ai-builder', label: 'AI Builder (₹6,999)' }
               ] as const
             ).map((c) => (
@@ -336,7 +381,7 @@ export default function Dashboard() {
             }`}
           >
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[#6B6B66]">Untouched &gt;24h</span>
+              <span className="text-[11px] font-medium text-[#6B6B66]">Untouched &gt;1h</span>
               <Clock className="w-3.5 h-3.5 text-[#B42318]" />
             </div>
             <div className="my-2">
@@ -414,7 +459,7 @@ export default function Dashboard() {
             }`}
           >
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[#6B6B66]">Stuck &gt;5 Days</span>
+              <span className="text-[11px] font-medium text-[#6B6B66]">Stuck / No Next Step</span>
               <AlertTriangle className="w-3.5 h-3.5 text-[#DC8A00]" />
             </div>
             <div className="my-2">
@@ -465,18 +510,18 @@ export default function Dashboard() {
                 <h3 className="text-[13px] font-semibold text-[#1F1F1D] flex items-center gap-2">
                   <span>Exception Drill-Down:</span>
                   <span className="text-[#3B4BDB]">
-                    {selectedRiskCategory === 'untouched' && `Untouched Leads >24h (${untouchedLeads.length})`}
+                    {selectedRiskCategory === 'untouched' && `Untouched Leads >1h (${untouchedLeads.length})`}
                     {selectedRiskCategory === 'overdue' && `Overdue Follow-ups (${overdueFollowUps.length})`}
                     {selectedRiskCategory === 'unassigned' && `Unassigned Leads (${unassignedLeads.length})`}
-                    {selectedRiskCategory === 'stuck' && `Stuck in Stage >5 Days (${stuckLeads.length})`}
+                    {selectedRiskCategory === 'stuck' && `Stuck >10 Days / Missing Next Step (${stuckLeads.length})`}
                     {selectedRiskCategory === 'payment_pending' && `Payment Pending (${paymentPendingLeads.length})`}
                   </span>
                 </h3>
                 <p className="text-[11px] text-[#6B6B66] mt-0.5">
-                  {selectedRiskCategory === 'untouched' && 'Leads captured that have received zero outreach calls for over 24 hours.'}
-                  {selectedRiskCategory === 'overdue' && 'Leads whose scheduled callback or action deadline has elapsed.'}
+                  {selectedRiskCategory === 'untouched' && 'Active leads captured without any outreach call past the 1-hour Speed-to-Lead limit.'}
+                  {selectedRiskCategory === 'overdue' && 'Active leads whose scheduled callback or next step deadline has elapsed.'}
                   {selectedRiskCategory === 'unassigned' && 'Ad leads received in CRM without an assigned representative.'}
-                  {selectedRiskCategory === 'stuck' && 'Candidates lingering in pipeline stages without touchpoints for over 5 days.'}
+                  {selectedRiskCategory === 'stuck' && 'Active leads >10 days in funnel or missing a dated Next Step.'}
                   {selectedRiskCategory === 'payment_pending' && 'Candidates with active payment links or deposit invoices.'}
                 </p>
               </div>
@@ -561,8 +606,7 @@ export default function Dashboard() {
                           <a
                             href={`tel:${lead.phone}`}
                             onClick={() => {
-                              logCall(lead.id, 'Connected', 'Direct control room dial');
-                              showDashboardToast(`Dialing ${lead.fullName}...`);
+                              showDashboardToast(`Dialing ${lead.fullName} — log outcome in Lead Journey.`);
                             }}
                             className="text-[#1F1F1D] hover:text-[#3B4BDB] flex items-center gap-1"
                           >
@@ -659,7 +703,8 @@ export default function Dashboard() {
             ₹{collectedRevenue.toLocaleString('en-IN')}
           </div>
           <div className="text-[12px] text-[#6B6B66]">
-            {enrolledAiPm.length} AI-PM (₹49,999) · {enrolledAiBuilder.length} AI Builder (₹6,999)
+            {enrolledAiPm.length} AI-PM · {enrolledAiBuilder.length} AI Builder
+            {unrecordedEnrolledCount > 0 ? ` · ${unrecordedEnrolledCount} enrolled with no amount` : ''}
           </div>
         </div>
 
@@ -942,6 +987,45 @@ export default function Dashboard() {
           </div>
         );
       })()}
+
+      {/* Duplicate Lead Reviews (SQLSTATE 21000 — Admin Only) */}
+      {duplicateReviews.length > 0 && (
+        <div className="bg-white border border-[#FECDCA] rounded-[8px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#E6E6E3] flex items-center justify-between bg-[#FEF3F2]/50">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-[#B42318]" />
+              <span className="text-[13px] font-semibold text-[#1F1F1D]">
+                Duplicate Lead Reviews ({duplicateReviews.length})
+              </span>
+              <span className="text-[11px] text-[#6B6B66]">
+                Incoming submissions matching multiple existing leads (saved for manual review, never auto-merged)
+              </span>
+            </div>
+          </div>
+          <div className="divide-y divide-[#E6E6E3]">
+            {duplicateReviews.map((rev) => (
+              <div key={rev.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[#1F1F1D]">
+                    {rev.full_name || 'Unknown Lead'} · <span className="text-[#6B6B66]">{rev.phone || rev.email}</span>
+                  </div>
+                  <div className="text-[11px] text-[#6B6B66]">
+                    Source: {rev.source} · Matched IDs: {(rev.matched_lead_ids || []).join(', ') || 'Multiple'}
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleResolveDuplicateReview(rev.id)}
+                  className="h-7 text-[11px]"
+                >
+                  Mark Reviewed
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Exit Reason Modal for Evening Review Bulk Actions */}
       <ExitReasonModal

@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import type { Stage, Lead } from '../types';
 import LeadDetailModal from './LeadDetailModal';
+import { downloadCsv, downloadPdfReport } from '../utils/exportUtils';
+import { getJourneyStatus } from '../utils/leadJourney';
 
 export default function LeadTable() {
   const { leads, setSelectedLeadId, updateLeadStage, deleteLead, deleteBulkLeads, bulkUpdateStage, salespeople = [], assignLead, bulkAssignLeads } = useApp();
@@ -102,30 +104,42 @@ export default function LeadTable() {
     const selectedLeadsList = leads.filter((l) => selectedLeadIds.includes(l.id));
     if (selectedLeadsList.length === 0) return;
 
-    const headers = ['ID', 'Full Name', 'Phone', 'Email', 'City', 'Program', 'Role', 'Company', 'Experience', 'CRM Stage', 'Fit Score', 'Intent Score'];
+    const headers = ['ID', 'Full Name', 'Phone', 'Email', 'City', 'Program', 'Role', 'Company', 'Experience', 'Journey Status', 'CRM Stage', 'Fit Score', 'Intent Score'];
     const rows = selectedLeadsList.map((l) => [
       l.id,
-      `"${l.fullName}"`,
-      `"${l.phone}"`,
-      `"${l.email}"`,
-      `"${l.city}"`,
-      `"${l.programName}"`,
-      `"${l.currentRole}"`,
-      `"${l.currentCompany}"`,
+      l.fullName,
+      l.phone,
+      l.email,
+      l.city,
+      l.programName,
+      l.currentRole,
+      l.currentCompany,
       l.yearsOfExperience,
-      `"${l.crmStage}"`,
+      getJourneyStatus(l).status,
+      l.crmStage,
       l.fitScore,
       l.intentScore
     ]);
+    downloadCsv(`Aivalytics_Selected_Leads_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Aivalytics_Selected_Leads_${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleExportSelectedPdf = () => {
+    const selectedLeadsList = leads.filter((l) => selectedLeadIds.includes(l.id));
+    if (selectedLeadsList.length === 0) return;
+
+    downloadPdfReport(`Aivalytics_Selected_Leads_${new Date().toISOString().slice(0, 10)}.pdf`, {
+      title: 'AIValytics LeadOS - Selected Leads Export',
+      subtitle: `${selectedLeadsList.length} selected leads`,
+      sections: [
+        {
+          heading: 'Lead Summary',
+          lines: selectedLeadsList.map(
+            (l, i) =>
+              `${i + 1}. ${l.fullName} | ${l.phone} | ${l.programName} | ${getJourneyStatus(l).status} | Next: ${l.nextStep || 'None'}`
+          )
+        }
+      ]
+    });
   };
 
   return (
@@ -269,7 +283,13 @@ export default function LeadTable() {
               onClick={handleExportSelectedCsv}
               className="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-bold rounded-lg border border-gray-700 transition-all flex items-center gap-1 cursor-pointer"
             >
-              <span>📥</span> Export CSV ({selectedLeadIds.length})
+              Export CSV ({selectedLeadIds.length})
+            </button>
+            <button
+              onClick={handleExportSelectedPdf}
+              className="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-bold rounded-lg border border-gray-700 transition-all flex items-center gap-1 cursor-pointer"
+            >
+              Export PDF ({selectedLeadIds.length})
             </button>
 
             {/* Delete Selected Leads Button */}

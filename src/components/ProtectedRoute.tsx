@@ -1,8 +1,16 @@
 // src/components/ProtectedRoute.tsx
 import { Navigate, Outlet, useLocation } from "react-router-dom";
-import { useApp } from "../context/AppContext";
+import { useApp, canManageLeads } from "../context/AppContext";
 
-export default function ProtectedRoute() {
+interface ProtectedRouteProps {
+  requireAdmin?: boolean;
+  requireLeadManager?: boolean;
+}
+
+export default function ProtectedRoute({
+  requireAdmin = false,
+  requireLeadManager = false
+}: ProtectedRouteProps) {
   const { currentUser, authReady } = useApp();
   const location = useLocation();
 
@@ -12,6 +20,14 @@ export default function ProtectedRoute() {
       ? `?redirect=${encodeURIComponent(location.pathname + location.search)}`
       : '';
     return <Navigate to={`/auth/signin${redirectParam}`} replace />;
+  }
+
+  if (requireAdmin && currentUser.role !== 'Admin') {
+    return <Navigate to="/today" replace />;
+  }
+
+  if (requireLeadManager && !canManageLeads(currentUser)) {
+    return <Navigate to="/today" replace />;
   }
 
   return <Outlet />;

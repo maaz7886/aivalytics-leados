@@ -10,13 +10,50 @@ export const GRAPH_BASE_URL = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
 export const META_AD_ACCOUNT_ID = 'act_1594915960650392';
 export const META_PAGE_ID = '1207671689106611';
 
-export const ALLOWED_FORM_IDS = [
+export const DEFAULT_ALLOWED_FORM_IDS = [
   '1071146909171296', // Main AI-Native PM (120252942971300763) & Image Test (120253883038020763)
-  '1018919600692546'  // ₹15k Off Qualified (120253890925720763)
+  '1018919600692546', // ₹15k Off Qualified (120253890925720763)
+  '31093985700191503' // AI-Native Professionals | PM goals | ₹68,999 | Dec 2026
 ];
 
+export function getAllowedFormIds() {
+  const raw = process.env.META_ALLOWED_FORM_IDS;
+  if (!raw || !raw.trim()) return [...DEFAULT_ALLOWED_FORM_IDS];
+  const parsed = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parsed.length > 0 ? parsed : [...DEFAULT_ALLOWED_FORM_IDS];
+}
+
+export const ALLOWED_FORM_IDS = getAllowedFormIds();
+
 export const QUALIFIED_FORM_ID = '1018919600692546';
+export const DEFAULT_IMPORT_LEADS_FROM = '2026-12-24T00:00:00+05:30';
 const SCHEMA_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+export function getImportCutoffMs() {
+  const raw = process.env.LEADOS_IMPORT_LEADS_FROM;
+  const parsed = raw && raw.trim() ? Date.parse(raw.trim()) : NaN;
+  if (Number.isFinite(parsed)) return parsed;
+  return Date.parse(DEFAULT_IMPORT_LEADS_FROM);
+}
+
+export function evaluateImportCutoff(createdTime) {
+  const raw = createdTime === null || createdTime === undefined ? '' : String(createdTime).trim();
+  if (!raw) {
+    return { allowed: false, reason: 'missing_date' };
+  }
+  const createdMs = Date.parse(raw);
+  if (!Number.isFinite(createdMs)) {
+    return { allowed: false, reason: 'unreadable_date' };
+  }
+  const cutoffMs = getImportCutoffMs();
+  if (createdMs < cutoffMs) {
+    return { allowed: false, reason: 'before_cutoff', createdMs, cutoffMs };
+  }
+  return { allowed: true, reason: 'ok', createdMs, cutoffMs };
+}
 
 // In-memory 6-hour TTL cache per warm serverless container
 const memorySchemaCache = new Map();
@@ -393,11 +430,15 @@ const SYNC_ERROR_MESSAGE_LIMIT = 300;
  */
 export function redactSyncErrorMessage(message) {
   let text = String(message || 'Unknown error');
+  if (/^\s*<(?:!doctype|html)\b/i.test(text)) {
+    return 'Upstream service returned an HTML error response.';
+  }
   const secrets = [
     process.env.META_ACCESS_TOKEN,
     process.env.META_APP_SECRET,
     process.env.META_WEBHOOK_VERIFY_TOKEN,
     process.env.CRON_SECRET,
+    process.env.LEADOS_SYNC_API_KEY,
     process.env.SUPABASE_SERVICE_ROLE_KEY,
     process.env.SUPABASE_ANON_KEY,
     process.env.VITE_SUPABASE_ANON_KEY
@@ -408,7 +449,7 @@ export function redactSyncErrorMessage(message) {
   }
 
   return text
-    .replace(/access_token=[^&\s]+/gi, 'access_token=[redacted]')
+    .replace(/(?:access_token|apikey|api_key|x-api-key)=[^&\s]+/gi, 'token=[redacted]')
     .replace(/bearer\s+\S+/gi, 'Bearer [redacted]')
     .slice(0, SYNC_ERROR_MESSAGE_LIMIT);
 }
@@ -425,13 +466,143 @@ function formatIngestRpcError(error) {
 }
 
 /**
+ * Build a deterministic, stable review key per submission so retries and daily syncs
+ * never create duplicate review rows or re-open resolved/dismissed ones.
+ */
+export function buildDuplicateReviewId(source, row) {
+  const canonicalMetaId = String(row?.meta_lead_id || '')
+    .trim()
+    .replace(/^l:/i, '');
+  if (canonicalMetaId) {
+    return `dup-meta-${canonicalMetaId}`;
+  }
+
+  const normSource = String(source || row?.source || 'unknown')
+    .trim()
+    .toLowerCase();
+  const normPhone = String(row?.phone || '')
+    .replace(/\D/g, '')
+    .replace(/^(91|0)([0-9]{10})$/, '$2');
+  const normEmail = String(row?.email || '').trim().toLowerCase();
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${normSource}|${normPhone}|${normEmail}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `dup-${normSource.replace(/[^a-z0-9]+/g, '-')}-${digest}`;
+}
+
+/**
+ * Record a duplicate-match (`21000`) submission for Admin review without losing data,
+ * creating repeat alerts, or reopening resolved reviews. Fails loudly if save fails.
+ */
+export async function recordDuplicateLeadReview(supabase, { source, row, errorMessage }) {
+  const reviewId = buildDuplicateReviewId(source, row);
+  const nowIso = new Date().toISOString();
+
+  // 1. Check if a review already exists for this deterministic key
+  const { data: existing, error: selectError } = await supabase
+    .from('duplicate_lead_reviews')
+    .select('id, status, matched_lead_ids')
+    .eq('id', reviewId)
+    .maybeSingle();
+
+  if (selectError) {
+    throw new Error(`Failed to check duplicate_lead_reviews: ${formatIngestRpcError(selectError)}`);
+  }
+
+  if (existing) {
+    return {
+      reviewId: existing.id,
+      matchedLeadIds: existing.matched_lead_ids || [],
+      alreadyRecorded: true,
+      reviewStatus: existing.status
+    };
+  }
+
+  // 2. Look up matching lead IDs for admin context
+  const matchedLeadIds = [];
+  const email = String(row?.email || '').trim().toLowerCase();
+  const digits = String(row?.phone || '').replace(/\D/g, '').replace(/^(91|0)([0-9]{10})$/, '$2');
+  const orParts = [];
+  if (row?.meta_lead_id) orParts.push(`meta_lead_id.eq.${row.meta_lead_id}`);
+  if (email) orParts.push(`email.ilike.${email}`);
+  if (digits.length >= 10) orParts.push(`phone.ilike.%${digits}`);
+
+  if (orParts.length > 0) {
+    const { data: matches } = await supabase
+      .from('leads')
+      .select('id')
+      .or(orParts.join(','))
+      .limit(10);
+    for (const m of matches || []) {
+      if (m?.id) matchedLeadIds.push(m.id);
+    }
+  }
+
+  // 3. Insert the new review row and check returned error
+  const { error: insertError } = await supabase.from('duplicate_lead_reviews').insert({
+    id: reviewId,
+    source: source || row?.source || 'unknown',
+    meta_lead_id: row?.meta_lead_id || null,
+    full_name: row?.full_name || 'Unknown Lead',
+    email: row?.email || '',
+    phone: row?.phone || '',
+    form_id: row?.form_id || '',
+    payload: row || {},
+    matched_lead_ids: matchedLeadIds,
+    status: 'pending',
+    error_message: redactSyncErrorMessage(errorMessage || 'Multiple LeadOS records matched (SQLSTATE 21000)'),
+    created_at: nowIso
+  });
+
+  if (insertError) {
+    if (insertError.code === '23505') {
+      return {
+        reviewId,
+        matchedLeadIds,
+        alreadyRecorded: true
+      };
+    }
+    throw new Error(`Failed to save duplicate_lead_reviews: ${formatIngestRpcError(insertError)}`);
+  }
+
+  // 4. Insert admin notification using actual notifications schema (`content`, no `type`)
+  const { error: notifError } = await supabase.from('notifications').insert({
+    id: `notif-${reviewId}`,
+    title: 'Duplicate Lead Needs Admin Review',
+    content: `${row?.full_name || 'Incoming lead'} (${row?.phone || row?.email || 'no contact'}) matched multiple existing leads (${matchedLeadIds.join(', ') || 'multiple'}).`,
+    read: false,
+    action_url: '/dashboard',
+    created_at: nowIso
+  });
+  if (notifError) {
+    console.warn('[duplicate-review] Notification insert failed (non-fatal):', formatIngestRpcError(notifError));
+  }
+
+  return { reviewId, matchedLeadIds, alreadyRecorded: false };
+}
+
+/**
  * Map a Meta Graph API lead object into LeadOS Engine's `leads` row and upsert by `meta_lead_id`.
  */
 export async function upsertMetaLead(rawLead, schema) {
-  const supabase = getSupabaseClient();
   const metaLeadId = String(rawLead.id);
   const formId = String(rawLead.form_id || '');
-  const createdTime = rawLead.created_time || new Date().toISOString();
+  const cutoffCheck = evaluateImportCutoff(rawLead.created_time);
+  if (!cutoffCheck.allowed) {
+    return {
+      metaLeadId,
+      formId,
+      createdTime: rawLead.created_time || null,
+      skipped: true,
+      status: 'skipped_old_lead',
+      reason: cutoffCheck.reason
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  const createdTime = new Date(cutoffCheck.createdMs).toISOString();
 
   const { answers, extracted } = normalizeFieldData(rawLead.field_data || [], schema);
   const qual = evaluateQualification(formId, extracted);
@@ -439,11 +610,22 @@ export async function upsertMetaLead(rawLead, schema) {
   const fitScore = qual.isQualified === true ? 92 : qual.isQualified === false ? 55 : 80;
   const temperature = qual.isQualified === true ? 'Hot' : qual.isQualified === false ? 'Cold' : 'Warm';
 
+  const createdMs = Date.parse(createdTime);
+  const firstCallDueIso = new Date(
+    (Number.isFinite(createdMs) ? createdMs : Date.now()) + 5 * 60_000
+  ).toISOString();
+
   const row = {
     id: `meta-lead-${metaLeadId}`,
     meta_lead_id: metaLeadId,
     created_at: createdTime,
     date_captured: createdTime,
+    journey_entered_at: createdTime,
+    next_step: 'First call',
+    next_step_at: firstCallDueIso,
+    next_step_type: 'Call',
+    next_task: 'First call',
+    next_follow_up: firstCallDueIso.slice(0, 10),
     full_name: extracted.fullName,
     email: extracted.email,
     phone: extracted.phone,
@@ -483,6 +665,23 @@ export async function upsertMetaLead(rawLead, schema) {
     .rpc('ingest_leados_lead', { lead_payload: row });
 
   if (error) {
+    if (error.code === '21000' || String(error.message || '').includes('Multiple LeadOS records match')) {
+      const review = await recordDuplicateLeadReview(supabase, {
+        source: 'meta_lead_ads',
+        row,
+        errorMessage: formatIngestRpcError(error)
+      });
+      return {
+        metaLeadId,
+        fullName: row.full_name,
+        formId,
+        isQualified: qual.isQualified,
+        qualificationReason: qual.qualificationReason,
+        duplicateReviewId: review.reviewId,
+        matchedLeadIds: review.matchedLeadIds,
+        status: 'duplicate_review_queued'
+      };
+    }
     throw new Error(
       `Supabase upsert failed for meta_lead_id=${metaLeadId}: ${formatIngestRpcError(error)}`
     );
@@ -508,22 +707,30 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
 
   const summary = {
     syncedCount: 0,
+    skippedOldCount: 0,
     qualifiedCount: 0,
     unqualifiedCount: 0,
     forms: {},
     errors: []
   };
 
-  for (const formId of ALLOWED_FORM_IDS) {
+  const allowedFormIds = getAllowedFormIds();
+  for (const formId of allowedFormIds) {
     try {
       const schema = await getFormSchema(formId, accessToken);
       const rawLeads = await fetchRecentFormLeads(formId, accessToken, limitPerForm);
 
       let formCount = 0;
+      let formSkippedOld = 0;
       for (const rawLead of rawLeads) {
         try {
           if (!rawLead.form_id) rawLead.form_id = formId;
           const result = await upsertMetaLead(rawLead, schema);
+          if (result.skipped) {
+            formSkippedOld++;
+            summary.skippedOldCount++;
+            continue;
+          }
           formCount++;
           summary.syncedCount++;
           if (result.isQualified === true) summary.qualifiedCount++;
@@ -538,7 +745,7 @@ export async function syncAllAllowedMetaForms({ limitPerForm = 100 } = {}) {
         }
       }
 
-      summary.forms[formId] = { fetched: rawLeads.length, upserted: formCount };
+      summary.forms[formId] = { fetched: rawLeads.length, upserted: formCount, skippedOld: formSkippedOld };
     } catch (err) {
       summary.errors.push({
         formId,

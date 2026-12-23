@@ -9,6 +9,7 @@ import {
   formatRelativeDue,
   formatProgramName
 } from '../../utils/tableFormatters';
+import { getProgramFee } from '../../utils/offeringTemplates';
 import {
   getJourneyStatus,
   journeyStatusToCanonicalStage,
@@ -48,7 +49,7 @@ interface KanbanViewProps {
   leads: Lead[];
   onOpenLead: (lead: Lead) => void;
   onUpdateStage: (leadId: string, targetStage: Stage) => void;
-  onRequestLostReason: (lead: Lead) => void;
+  onRequestLostReason: (lead: Lead, exitMode?: 'Disqualified' | 'Nurture') => void;
   isAdmin?: boolean;
   onAddLeadInStage?: (stage: Stage) => void;
   groupBy?: 'stage' | 'journey';
@@ -96,7 +97,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
         : (col as Stage);
 
     if (targetStage === 'Lost' || targetStage === 'Unqualified' || targetStage === 'Nurture') {
-      onRequestLostReason(lead);
+      onRequestLostReason(lead, targetStage === 'Nurture' ? 'Nurture' : 'Disqualified');
       return;
     }
 
@@ -156,7 +157,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
         });
 
         const totalPotential = stageLeads.reduce(
-          (sum, l) => sum + (l.programId === 'ai-pm' ? 49999 : 6999),
+          (sum, l) => sum + (Number(l.amountPaid || 0) > 0 ? Number(l.amountPaid) : getProgramFee(undefined, l.programId)),
           0
         );
 

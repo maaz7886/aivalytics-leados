@@ -1,6 +1,7 @@
 // @ts-nocheck
 // src/context/AppContext.tsx
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { AI_PM_PROGRAM_FEE, getProgramFee } from '../utils/offeringTemplates';
 import type {
   Lead,
   Task,
@@ -38,8 +39,10 @@ import {
   fetchLeadsFromSupabase,
   insertBulkLeadsToSupabase,
   insertLeadToSupabase,
+  updateLeadInSupabase,
+  updateBulkLeadsInSupabase,
   updateLeadStageInSupabase,
-  deleteLeadFromSupabase,
+  deleteLeadsWithResultFromSupabase,
   deleteBulkLeadsFromSupabase,
   fetchProgramsFromSupabase,
   upsertProgramInSupabase,
@@ -233,7 +236,7 @@ const initialLeads: Lead[] = [
     preferredBatch: 'Upcoming Cohort',
     preferredContactTime: '6_pm_–_9_pm',
     paymentLink: 'https://pages.razorpay.com/aivalytics-aipm-34999',
-    aiRecommendation: 'Position EMI/installment option (₹11,666/mo) and focus on immediate earning potential uplift.',
+    aiRecommendation: 'Position two-installment payment option and focus on immediate earning potential uplift.',
     assignedSalesperson: 'Yameen',
     crmStage: 'New Lead',
     leadTemperature: 'Hot',
@@ -248,7 +251,7 @@ const initialLeads: Lead[] = [
     intentScore: 90,
     leadScore: 91,
     leadHealthScore: 95,
-    aiSummary: 'Abhishek is a seasoned PM with 5–8 years experience looking to increase earning potential immediately. Main hurdle is understanding which AI skills are genuinely relevant, plus price sensitivity around ₹34,999. Recommended approach: demonstrate tangible agentic PM workflows and offer 3-month no-cost EMI plan.',
+    aiSummary: 'Abhishek is a seasoned PM with 5–8 years experience looking to increase earning potential immediately. Main hurdle is understanding which AI skills are genuinely relevant, plus price sensitivity around the fee. Recommended approach: demonstrate tangible agentic PM workflows and offer payment in full or in two installments.',
     nextBestAction: 'Place call between 6 PM – 9 PM. Pitch ROI on earning potential and address relevance of AI skills for PMs.',
     conversionProbability: 88,
     temperature: 'Hot',
@@ -258,7 +261,7 @@ const initialLeads: Lead[] = [
     ],
     intentScoreBreakdown: [
       { factor: 'Career Urgency', score: 92, reason: 'Wants to increase earning potential immediately.' },
-      { factor: 'Budget Objection', score: 70, reason: 'Mentions ₹34,999 outside budget; offer EMI structure.' }
+      { factor: 'Budget Objection', score: 70, reason: 'Mentions budget concern; offer two-installment option.' }
     ],
     likelyDesiredOutcome: 'Transition from traditional PM execution to AI-orchestrated delivery with 30-50% earning uplift.',
     recommendedPositioning: 'Position AI-PM as an ROI-generating career catalyst rather than an academic course.',
@@ -495,28 +498,12 @@ const initialLeads: Lead[] = [
     ],
     recommendedNextAction: 'Send GTM Agent Workflow demo video over WhatsApp then follow up with a quick call.',
     callNotesHistory: [],
-    investment: '',
-    education: '',
-    priority: 'P2',
-    qualificationStatus: '',
-    objection: '',
-    preferredBatch: '',
-    preferredContactTime: '',
-    paymentLink: '',
-    aiRecommendation: '',
-    leadScore: 50,
-    leadHealthScore: 50,
+    leadScore: 76,
+    leadHealthScore: 78,
     aiSummary: '',
-    nextBestAction: '',
-    conversionProbability: 0,
-    temperature: 'Cold',
-    fitScoreBreakdown: [],
-    intentScoreBreakdown: [],
-    likelyDesiredOutcome: '',
-    recommendedPositioning: '',
-    recommendedOpening: '',
-    discoveryQuestions: [],
-
+    nextBestAction: 'Follow up with GTM demo & schedule Q&A call',
+    conversionProbability: 70,
+    temperature: 'Warm'
   },
   {
     id: 'lead-vikram-003',
@@ -689,7 +676,7 @@ const initialPrograms: Program[] = [
     id: 'ai-pm',
     name: 'AI-Native Product Management (4 Certifications in 3 Months)',
     duration: '3 Months',
-    price: 49999,
+    price: AI_PM_PROGRAM_FEE,
     structure: [
       { month: 'Month 1', title: 'Certification 1: AI-Native Product Ideation & PRD Engineering', topics: ['AI PRD Engineering', 'Custom GPTs & Claude 3.5 Workflows', 'Competitive AI Benchmarking'] },
       { month: 'Month 2', title: 'Certification 2: Multi-Agent Workflows & Autonomous PM Systems', topics: ['Multi-Agent Architecture for PMs', 'n8n & Zapier Central Orchestration', 'Automated Sprint Risk Auditing'] },
@@ -710,7 +697,7 @@ const initialPrograms: Program[] = [
     batchTiming: 'Saturdays & Sundays (10:00 AM - 1:00 PM IST) + Midweek Strategy Office Hours',
     faqs: [
       { question: 'What certifications are included?', answer: 'The program includes 4 industry certifications: 1. AI PRD Engineering, 2. Autonomous PM Systems, 3. AI Product Metrics, 4. Production AI Agent Capstone.' },
-      { question: 'Can this be paid in installments?', answer: 'Yes, no-cost EMI options starting at ₹4,500/month are available.' }
+      { question: 'Can this be paid in installments?', answer: 'Yes, the ₹68,999 fee can be paid in full or in two installments.' }
     ]
   },
   {
@@ -856,7 +843,7 @@ const generateInitialCallActivities = (): CallActivity[] => {
 export const adminUser: Salesperson = {
   id: 'admin-maaz',
   name: 'Maaz Patel',
-  email: 'maazpatel123@gmail.com',
+  email: 'maazapatel123@gmail.com',
   phone: '+91 99999 88888',
   role: 'Admin',
   title: 'Founder & Head of Admissions (AI Native PM)',
@@ -869,6 +856,40 @@ export const adminUser: Salesperson = {
   programFocus: 'All',
   allowedPrograms: ['ai-pm', 'ai-builder']
 };
+
+export const naeemAdminUser: Salesperson = {
+  id: 'admin-naeem',
+  name: 'Naeem Naikwadi',
+  email: 'naeemnaikwadi32@gmail.com',
+  phone: '+91 99999 88889',
+  role: 'Admin',
+  title: 'Administrator (LeadOS Operations)',
+  status: 'Active',
+  dailyCallTarget: 50,
+  dailyLeadCapacity: 100,
+  avatarColor: 'bg-[#17673A]',
+  joinedDate: '2026-12-22',
+  bio: 'Full management access across all sales reps, lead pools, integrations, and program ecosystem routing.',
+  programFocus: 'All',
+  allowedPrograms: ['ai-pm', 'ai-builder']
+};
+
+export const adminUsers: Salesperson[] = [adminUser, naeemAdminUser];
+
+export function resolveAdminProfile(email?: string | null): Salesperson {
+  const normalized = (email || '').trim().toLowerCase();
+  if (normalized === 'naeemnaikwadi32@gmail.com') {
+    return { ...naeemAdminUser, email: normalized };
+  }
+  if (normalized === 'maazapatel123@gmail.com' || normalized === 'maazpatel123@gmail.com') {
+    return { ...adminUser, email: normalized };
+  }
+  return {
+    ...adminUser,
+    id: `admin-${normalized || 'owner'}`,
+    email: normalized || adminUser.email
+  };
+}
 
 export const initialSalespeople: Salesperson[] = [
   {
@@ -981,7 +1002,7 @@ export const initialCustomFields: CustomField[] = [
     key: 'preferred_payment',
     label: 'Payment Preference',
     type: 'single select',
-    options: ['Full Payment (₹49,999)', 'No-cost EMI (₹8,333/mo)', 'Company Sponsored'],
+    options: ['Pay in full (₹68,999)', 'Pay in two installments', 'Company Sponsored'],
     programScope: 'AI-PM',
     active: true,
     createdAt: '2026-01-01'
@@ -1054,7 +1075,7 @@ export const initialQuestionBank: QuestionBankItem[] = [
     questionText: "What is your preferred payment structure?",
     questionKey: 'preferred_payment',
     type: 'single select',
-    options: ['Full payment (₹49,999)', 'No-cost EMI (from ₹8,333/mo)', 'Employer reimbursement'],
+    options: ['Pay in full (₹68,999)', 'Pay in two installments', 'Employer reimbursement'],
     order: 5,
     requiredBeforePaymentLink: true
   },
@@ -1234,6 +1255,11 @@ interface AppContextType {
       durationSeconds?: number;
       recordingUrl?: string;
       providerCallId?: string;
+    },
+    extraUpdates?: Partial<Lead>,
+    journeyEvent?: {
+      eventType: 'journey_status_changed' | 'whatsapp_logged' | 'bant_captured' | 'discount_offered' | 'journey_exited';
+      details: Record<string, any>;
     }
   ) => void;
   logTimelineEvent: (leadId: string, eventType: string, title: string, description: string, details?: any) => Promise<void>;
@@ -1251,8 +1277,8 @@ interface AppContextType {
   updateLead: (id: string, updates: Partial<Lead>) => void;
   bulkAddLeads: (leads: Lead[]) => void;
   updateLeadStage: (id: string, stage: Stage) => void;
-  deleteLead: (id: string) => void;
-  deleteBulkLeads: (ids: string[]) => void;
+  deleteLead: (id: string) => Promise<{ success: boolean; deletedCount: number; error?: string }>;
+  deleteBulkLeads: (ids: string[]) => Promise<{ success: boolean; deletedCount: number; error?: string }>;
   bulkUpdateStage: (ids: string[], stage: Stage) => void;
   addCallNote: (leadId: string, rawNotes: string) => void;
   updateLeadFollowUp: (leadId: string, stage: Stage, nextFollowUpDate: string, note?: string) => void;
@@ -1463,7 +1489,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           try {
             const { data, error } = await supabase.rpc('current_leados_access').maybeSingle();
             if (!error && data?.user_role === 'admin') {
-              user = { ...adminUser, email: session.user.email };
+              user = resolveAdminProfile(session.user.email);
             } else if (!error && data?.user_role === 'sales') {
               const name = data.salesperson?.trim().toLowerCase();
               const rep = salespeopleRef.current.find((person) => person.name.trim().toLowerCase() === name);
@@ -1697,13 +1723,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === leadId) {
           const updated = { ...l, assignedSalesperson: salespersonName, assignedAt: now };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           insertTimelineEventToDb({
-            lead_id: leadId,
-            event_type: 'lead_assigned',
-            title: 'Lead Assigned',
-            description: `Assigned to ${salespersonName} by ${performer}`,
-            performed_by_name: performer
+            leadId,
+            eventType: 'lead_assigned',
+            performedByName: performer,
+            details: {
+              title: 'Lead Assigned',
+              description: `Assigned to ${salespersonName} by ${performer}`
+            }
           });
           return updated;
         }
@@ -1727,18 +1755,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const updated = { ...l, assignedSalesperson: salespersonName, assignedAt: now };
           toUpdate.push(updated);
           insertTimelineEventToDb({
-            lead_id: l.id,
-            event_type: 'lead_assigned',
-            title: 'Lead Bulk Assigned',
-            description: `Bulk assigned to ${salespersonName} by ${performer}`,
-            performed_by_name: performer
+            leadId: l.id,
+            eventType: 'lead_assigned',
+            performedByName: performer,
+            details: {
+              title: 'Lead Bulk Assigned',
+              description: `Bulk assigned to ${salespersonName} by ${performer}`
+            }
           });
           return updated;
         }
         return l;
       });
       if (toUpdate.length > 0) {
-        insertBulkLeadsToSupabase(toUpdate);
+        updateBulkLeadsInSupabase(toUpdate);
       }
       return nextLeads;
     });
@@ -1808,18 +1838,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const updated = { ...l, assignedSalesperson: chosenRep.name, assignedAt: now };
           toUpdate.push(updated);
           insertTimelineEventToDb({
-            lead_id: l.id,
-            event_type: 'lead_assigned',
-            title: `Assigned to ${chosenRep.name}`,
-            description: `Program access routing: ${isPm ? 'AI Native PM' : 'AI Native Builder (Webinar)'} assigned to ${chosenRep.name}`,
-            performed_by_name: performer
+            leadId: l.id,
+            eventType: 'lead_assigned',
+            performedByName: performer,
+            details: {
+              title: `Assigned to ${chosenRep.name}`,
+              description: `Program access routing: ${isPm ? 'AI Native PM' : 'AI Native Builder (Webinar)'} assigned to ${chosenRep.name}`
+            }
           });
           return updated;
         }
         return l;
       });
       if (toUpdate.length > 0) {
-        insertBulkLeadsToSupabase(toUpdate);
+        updateBulkLeadsInSupabase(toUpdate);
       }
       return nextLeads;
     });
@@ -1973,7 +2005,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === id) {
           const updated = { ...l, ...updates };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -1985,9 +2017,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existing = masterLeads.find((l) => l.id === id);
     const prevStage = existing?.crmStage || 'New Lead';
     const actor = currentUser?.name || 'System';
+    const isExitStage = ['Lost', 'Unqualified', 'Not Interested', 'Nurture', 'Converted'].includes(stage);
 
     setMasterLeads((prev) =>
-      prev.map((l) => (l.id === id ? { ...l, crmStage: stage } : l))
+      prev.map((l) => {
+        if (l.id !== id) return l;
+        const updated: Lead = {
+          ...l,
+          crmStage: stage,
+          ...(isExitStage
+            ? {
+                exitedAt: l.exitedAt || new Date().toISOString(),
+                nextStep: undefined,
+                nextStepAt: undefined,
+                nextStepType: undefined,
+                nextTask: undefined,
+                nextFollowUp: undefined,
+                ...(stage === 'Converted'
+                  ? { paymentStatus: 'Paid', enrollmentStatus: 'Enrolled' }
+                  : {})
+              }
+            : {})
+        };
+        updateLeadInSupabase(updated);
+        return updated;
+      })
     );
     updateLeadStageInSupabase(id, stage);
 
@@ -2007,14 +2061,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteLead = (id: string) => {
-    setMasterLeads((prev) => prev.filter((l) => l.id !== id));
-    deleteLeadFromSupabase(id);
+  const deleteBulkLeads = async (ids: string[]): Promise<{ success: boolean; deletedCount: number; error?: string }> => {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { success: true, deletedCount: 0 };
+    }
+
+    const result = await deleteLeadsWithResultFromSupabase(uniqueIds);
+    const idsToRemove = new Set(result.success ? uniqueIds : result.deletedIds);
+
+    if (idsToRemove.size > 0) {
+      setMasterLeads((prev) => prev.filter((l) => !idsToRemove.has(l.id)));
+      setTasks((prev) => prev.filter((t) => !t.leadId || !idsToRemove.has(t.leadId)));
+      setCallActivities((prev) => prev.filter((c) => !idsToRemove.has(c.leadId)));
+    }
+
+    if (!result.success) {
+      // Re-sync from Supabase so UI never diverges from database state
+      const fresh = await fetchLeadsFromSupabase();
+      if (fresh) setMasterLeads(fresh);
+      return {
+        success: false,
+        deletedCount: result.deletedIds.length,
+        error: result.error || 'Failed to delete selected leads from database.'
+      };
+    }
+
+    return { success: true, deletedCount: result.deletedIds.length || uniqueIds.length };
   };
 
-  const deleteBulkLeads = (ids: string[]) => {
-    setMasterLeads((prev) => prev.filter((l) => !ids.includes(l.id)));
-    deleteBulkLeadsFromSupabase(ids);
+  const deleteLead = async (id: string) => {
+    return deleteBulkLeads([id]);
   };
 
   const bulkUpdateStage = (ids: string[], stage: Stage) => {
@@ -2053,7 +2130,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: updatedHistory,
             intentScore: newNote.aiAnalysis.purchaseIntent
           };
-          insertLeadToSupabase(updatedLead);
+          updateLeadInSupabase(updatedLead);
           return updatedLead;
         }
         return l;
@@ -2101,7 +2178,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             numberOfFollowUps: (l.numberOfFollowUps || 0) + 1,
             callNotesHistory: updatedHistory
           };
-          insertLeadToSupabase(updatedLead);
+          updateLeadInSupabase(updatedLead);
           return updatedLead;
         }
         return l;
@@ -2164,12 +2241,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ) => {
     const performer = currentUser?.name || 'System';
     await insertTimelineEventToDb({
-      lead_id: leadId,
-      event_type: eventType,
-      title,
-      description,
-      performed_by_name: performer,
-      metadata: details || null
+      leadId,
+      eventType,
+      performedByName: performer,
+      details: {
+        title,
+        description,
+        ...(details && typeof details === 'object' ? details : {})
+      }
     });
   };
 
@@ -2187,14 +2266,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existing = masterLeads.find((l) => l.id === leadId);
 
     if (updates) {
-      updateLead(leadId, updates);
-      if (updates.crmStage && existing && existing.crmStage !== updates.crmStage) {
+      const targetStage = updates.crmStage || existing?.crmStage;
+      const isTerminalExit =
+        eventType === 'journey_exited' ||
+        Boolean(updates.exitedAt) ||
+        (targetStage && ['Lost', 'Unqualified', 'Not Interested', 'Nurture', 'Converted'].includes(targetStage));
+
+      const normalizedUpdates: Partial<Lead> = {
+        ...updates,
+        ...(isTerminalExit
+          ? {
+              nextStep: undefined,
+              nextStepAt: undefined,
+              nextStepType: undefined,
+              nextTask: undefined,
+              nextFollowUp: undefined
+            }
+          : {})
+      };
+
+      updateLead(leadId, normalizedUpdates);
+      if (normalizedUpdates.crmStage && existing && existing.crmStage !== normalizedUpdates.crmStage) {
         insertStageHistoryToDb({
           leadId,
           fromStage: existing.crmStage,
-          toStage: updates.crmStage,
+          toStage: normalizedUpdates.crmStage,
           changedByName: actor,
-          reason: updates.exitReason || details?.reason
+          reason: normalizedUpdates.exitReason || details?.reason
         });
       }
     }
@@ -2246,6 +2344,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       durationSeconds?: number;
       recordingUrl?: string;
       providerCallId?: string;
+    },
+    extraUpdates?: Partial<Lead>,
+    journeyEvent?: {
+      eventType: 'journey_status_changed' | 'whatsapp_logged' | 'bant_captured' | 'discount_offered' | 'journey_exited';
+      details: Record<string, any>;
     }
   ) => {
     const targetLead = masterLeads.find((l) => l.id === leadId);
@@ -2356,6 +2459,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? (l.journeyContactAttempts ?? l.numberOfCalls ?? 0) + 1
             : (l.journeyContactAttempts ?? l.numberOfCalls ?? 0);
 
+          const isClosingCall =
+            journeyEvent?.eventType === 'journey_exited' ||
+            Boolean(extraUpdates?.exitedAt) ||
+            (extraUpdates?.crmStage &&
+              ['Lost', 'Unqualified', 'Not Interested', 'Nurture', 'Converted'].includes(extraUpdates.crmStage));
+
           const updated: Lead = {
             ...l,
             numberOfCalls: (l.numberOfCalls || 0) + 1,
@@ -2364,22 +2473,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             firstCallAt: firstCallAt || l.firstCallAt,
             timeToFirstCallSeconds: timeToFirstCallSeconds ?? l.timeToFirstCallSeconds,
             callNotesHistory: updatedHistory,
-            nextTask: nextTaskObj || l.nextTask,
-            nextFollowUp: nextActionData?.dueDateTime || l.nextFollowUp,
-            ...(nextActionData?.dueDateTime
+            ...(isClosingCall
               ? {
-                  nextStep: nextActionData.notes || nextActionData.action || l.nextStep,
-                  nextStepAt: nextActionData.dueDateTime
+                  nextTask: undefined,
+                  nextFollowUp: undefined,
+                  nextStep: undefined,
+                  nextStepAt: undefined,
+                  nextStepType: undefined
                 }
-              : {}),
-            ...(shouldUpdateStage ? { crmStage: outcome as Stage } : {})
+              : {
+                  nextTask: nextTaskObj || l.nextTask,
+                  nextFollowUp: nextActionData?.dueDateTime || l.nextFollowUp,
+                  ...(nextActionData?.dueDateTime
+                    ? {
+                        nextStep: nextActionData.notes || nextActionData.action || l.nextStep,
+                        nextStepAt: nextActionData.dueDateTime
+                      }
+                    : {})
+                }),
+            ...(shouldUpdateStage ? { crmStage: outcome as Stage } : {}),
+            ...(extraUpdates || {}),
+            ...(isClosingCall
+              ? {
+                  nextTask: undefined,
+                  nextFollowUp: undefined,
+                  nextStep: undefined,
+                  nextStepAt: undefined,
+                  nextStepType: undefined
+                }
+              : {})
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
       })
     );
+
+    if (journeyEvent) {
+      if (extraUpdates?.crmStage && targetLead && targetLead.crmStage !== extraUpdates.crmStage) {
+        insertStageHistoryToDb({
+          leadId,
+          fromStage: targetLead.crmStage,
+          toStage: extraUpdates.crmStage,
+          changedByName: callerName,
+          reason: extraUpdates.exitReason || journeyEvent.details?.reason
+        });
+      }
+      insertTimelineEventToDb({
+        leadId,
+        eventType: journeyEvent.eventType,
+        performedByName: callerName,
+        details: journeyEvent.details
+      });
+    }
   };
 
   const updateLeadLifecycleStage = (leadId: string, stage: LeadLifecycleStage) => {
@@ -2399,7 +2546,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           else if (stage === 'Unqualified') crmStage = 'Unqualified';
 
           const updated = { ...l, leadStage: stage, crmStage };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2416,7 +2563,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((l) => {
         if (l.id === taskData.leadId) {
           const updated = { ...l, nextTask: newTask, nextFollowUp: newTask.dueDateTime };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2432,7 +2579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...l,
             nextTask: { ...l.nextTask, completionStatus: 'Completed' as const }
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2450,12 +2597,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMasterLeads((prev) =>
       prev.map((l) => {
         if (l.id === leadId) {
+          const matchedProg = programs.find((p) => p.id === l.programId);
+          const defaultProgramFee = getProgramFee(programs, l.programId);
           const rec: PaymentRecord = {
             id: `pay-${Date.now()}`,
             leadId,
             leadName: l.fullName,
             programId: l.programId,
-            amount: amount || (paymentState === 'Paid in full' ? 49999 : paymentState === 'Deposit received' ? 5000 : 0),
+            amount: amount || (paymentState === 'Paid in full' || paymentState === 'Payment cleared' ? defaultProgramFee : paymentState === 'Deposit received' ? 5000 : 0),
             paymentState,
             transactionRef: transactionRef || `TXN-${Math.random().toString(36).substr(2, 8).toUpperCase()}`,
             timestamp
@@ -2472,7 +2621,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             crmStage: isPaid ? 'Converted' : (l.crmStage || 'New Lead'),
             paymentRecords: [rec, ...(l.paymentRecords || [])]
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2546,19 +2695,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           };
 
+          const isCall = activityType === 'Call';
+          const isWa = activityType === 'WhatsApp';
+          const isMissed = ['No answer', 'Busy', 'Did Not Pick The Call', 'Did Not Receive Call'].includes(String(outcome));
+
+          let nextFirstCallAt = l.firstCallAt;
+          let nextTimeToFirstCall = l.timeToFirstCallSeconds;
+          if (isCall && !nextFirstCallAt) {
+            nextFirstCallAt = timestamp;
+            const baseTime = l.dateCaptured || l.createdTime || l.journeyEnteredAt || l.assignedAt;
+            if (baseTime) {
+              const parsedBase = new Date(baseTime);
+              if (!isNaN(parsedBase.getTime())) {
+                nextTimeToFirstCall = Math.max(0, Math.round((new Date(timestamp).getTime() - parsedBase.getTime()) / 1000));
+              }
+            }
+          }
+
           const updated: Lead = {
             ...l,
-            numberOfCalls: activityType === 'Call' ? (l.numberOfCalls || 0) + 1 : (l.numberOfCalls || 0),
+            numberOfCalls: isCall ? (l.numberOfCalls || 0) + 1 : (l.numberOfCalls || 0),
+            journeyContactAttempts: isCall && isMissed ? (l.journeyContactAttempts ?? l.numberOfCalls ?? 0) + 1 : (l.journeyContactAttempts ?? l.numberOfCalls ?? 0),
+            journeyWhatsappCount: isWa ? (l.journeyWhatsappCount ?? 0) + 1 : (l.journeyWhatsappCount ?? 0),
+            firstCallAt: nextFirstCallAt,
+            timeToFirstCallSeconds: nextTimeToFirstCall,
             lastContacted: timestamp,
             lastActivityOutcome: outcome as ActivityOutcome,
             leadStage: nextLeadStage,
             nextTask: createdTask || l.nextTask,
             nextFollowUp: createdTask ? createdTask.dueDateTime : l.nextFollowUp,
+            ...(createdTask
+              ? {
+                  nextStep: createdTask.notes || createdTask.taskType || l.nextStep,
+                  nextStepAt: createdTask.dueDateTime
+                }
+              : {}),
             activities: [activity, ...existingActivities],
             callNotesHistory: [newNote, ...existingCallNotes]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2620,9 +2796,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const currentWa = l.outreachCadence?.whatsappAttempted ?? 0;
           const updatedCadence: OutreachCadence = {
             callsAttempted: currentCalls + 1,
-            maxCalls: 3,
+            maxCalls: 6,
             whatsappAttempted: currentWa,
-            maxWhatsapp: 5,
+            maxWhatsapp: 3,
             cycleStart: l.outreachCadence?.cycleStart || l.dateCaptured || timestamp,
             workingHoursStart: 7,
             workingHoursEnd: 20
@@ -2654,7 +2830,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...(l.callNotesHistory || [])]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2712,9 +2888,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const currentWa = (l.outreachCadence?.whatsappAttempted ?? 0) + 1;
           const updatedCadence: OutreachCadence = {
             callsAttempted: l.outreachCadence?.callsAttempted ?? (l.numberOfCalls || 0),
-            maxCalls: 3,
+            maxCalls: 6,
             whatsappAttempted: currentWa,
-            maxWhatsapp: 5,
+            maxWhatsapp: 3,
             cycleStart: l.outreachCadence?.cycleStart || l.dateCaptured || timestamp,
             workingHoursStart: 7,
             workingHoursEnd: 20
@@ -2745,7 +2921,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...(l.callNotesHistory || [])]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2843,7 +3019,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             callNotesHistory: [newNote, ...(l.callNotesHistory || [])]
           };
 
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2866,35 +3042,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCallActivities((prev) => [newCallAct, ...prev]);
   };
 
-  // 4. CADENCE TOUCH INCREMENT (3 Calls / 5 WhatsApp touches)
+  // 4. CADENCE TOUCH INCREMENT (PDF Stage 1 limits: 6 Calls / 3 WhatsApp over 3 days)
   const incrementCadenceTouch = (leadId: string, touchType: 'Call' | 'WhatsApp') => {
     const timestamp = new Date().toISOString();
     setMasterLeads((prev) =>
       prev.map((l) => {
         if (l.id === leadId) {
-          const currentCalls = l.outreachCadence?.callsAttempted ?? (l.numberOfCalls || 0);
-          const currentWa = l.outreachCadence?.whatsappAttempted ?? 0;
+          const currentCalls = l.journeyContactAttempts ?? l.outreachCadence?.callsAttempted ?? (l.numberOfCalls || 0);
+          const currentWa = l.journeyWhatsappCount ?? l.outreachCadence?.whatsappAttempted ?? 0;
           const newCalls = touchType === 'Call' ? currentCalls + 1 : currentCalls;
           const newWa = touchType === 'WhatsApp' ? currentWa + 1 : currentWa;
 
           const updatedCadence: OutreachCadence = {
             callsAttempted: newCalls,
-            maxCalls: 3,
+            maxCalls: 6,
             whatsappAttempted: newWa,
-            maxWhatsapp: 5,
-            cycleStart: l.outreachCadence?.cycleStart || l.dateCaptured || timestamp,
+            maxWhatsapp: 3,
+            cycleStart: l.outreachCadence?.cycleStart || l.journeyEnteredAt || l.dateCaptured || timestamp,
             workingHoursStart: 7,
             workingHoursEnd: 20,
-            isCompleted: newCalls >= 3 && newWa >= 5
+            isCompleted: newCalls >= 6 && newWa >= 3
           };
 
           const updated: Lead = {
             ...l,
             numberOfCalls: touchType === 'Call' ? (l.numberOfCalls || 0) + 1 : (l.numberOfCalls || 0),
+            journeyContactAttempts: newCalls,
+            journeyWhatsappCount: newWa,
             outreachCadence: updatedCadence,
             lastContacted: timestamp
           };
-          insertLeadToSupabase(updated);
+          updateLeadInSupabase(updated);
           return updated;
         }
         return l;
@@ -2919,9 +3097,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     );
 
-    // Update master leads
+    // Update master leads & persist created/modified leads to Supabase
     setMasterLeads(result.updatedLeads);
     localStorage.setItem('AIVALYTICS_LEADS_DATASET', JSON.stringify(result.updatedLeads));
+    const modifiedIds = new Set(Object.keys(result.previousLeadSnapshots || {}));
+    const createdIds = new Set(result.createdLeads.map((l) => l.id));
+    const leadsToInsert = result.updatedLeads.filter((l) => createdIds.has(l.id));
+    const leadsToUpdate = result.updatedLeads.filter((l) => !createdIds.has(l.id) && modifiedIds.has(l.id));
+    if (leadsToInsert.length > 0) {
+      insertBulkLeadsToSupabase(leadsToInsert);
+    }
+    if (leadsToUpdate.length > 0) {
+      updateBulkLeadsInSupabase(leadsToUpdate);
+    }
 
     // Update submissions & answers
     const updatedSubmissions = [...result.submissions, ...submissions];
@@ -2968,17 +3156,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const payload = batch.revertPayload;
     if (!payload) return false;
 
-    // 1. Remove created leads and revert modified leads
+    // 1. Remove created leads and revert modified leads (and sync to Supabase)
     setMasterLeads((prev) => {
+      const revertedModified: Lead[] = [];
       const reverted = prev
         .filter((l) => !payload.createdLeadIds.includes(l.id))
         .map((l) => {
           if (payload.previousLeadSnapshots && payload.previousLeadSnapshots[l.id]) {
-            return { ...l, ...payload.previousLeadSnapshots[l.id] };
+            const restored = { ...l, ...payload.previousLeadSnapshots[l.id] };
+            revertedModified.push(restored);
+            return restored;
           }
           return l;
         });
       localStorage.setItem('AIVALYTICS_LEADS_DATASET', JSON.stringify(reverted));
+      if (payload.createdLeadIds.length > 0) {
+        deleteBulkLeadsFromSupabase(payload.createdLeadIds);
+      }
+      if (revertedModified.length > 0) {
+        updateBulkLeadsInSupabase(revertedModified);
+      }
       return reverted;
     });
 
@@ -3017,7 +3214,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setMasterLeads((prev) => {
         const updated = prev.map((l) => {
           if (l.id === targetConflict!.contactId) {
-            return { ...l, [targetConflict!.fieldKey]: targetConflict!.newValue };
+            const resolvedLead = { ...l, [targetConflict!.fieldKey]: targetConflict!.newValue };
+            updateLeadInSupabase(resolvedLead);
+            return resolvedLead;
           }
           return l;
         });

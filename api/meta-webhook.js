@@ -2,9 +2,10 @@
 // Vercel Serverless Function: Real-time Meta Lead Ads (Graph API v23.0) Webhook
 
 import {
-  ALLOWED_FORM_IDS,
+  getAllowedFormIds,
   fetchMetaLeadById,
   getFormSchema,
+  redactSyncErrorMessage,
   upsertMetaLead,
   verifyMetaSignature
 } from './_lib/metaLeadService.js';
@@ -64,8 +65,13 @@ export default async function handler(req, res) {
         return res.status(401).json({ error: 'Unauthorized: Invalid X-Hub-Signature-256.' });
       }
 
-      const payload = JSON.parse(rawBody.toString('utf8'));
-      if (payload.object !== 'page') {
+      let payload;
+      try {
+        payload = JSON.parse(rawBody.toString('utf8'));
+      } catch {
+        return res.status(400).json({ error: 'Invalid JSON payload.' });
+      }
+      if (!payload || payload.object !== 'page') {
         return res.status(200).json({ status: 'IGNORED_NON_PAGE_EVENT' });
       }
 
@@ -87,8 +93,9 @@ export default async function handler(req, res) {
 
           if (!leadgenId || !formId) continue;
 
-          // Only process leads from the two allowed AI-Native PM Lead Forms
-          if (!ALLOWED_FORM_IDS.includes(formId)) {
+          // Only process leads from the allowed AI-Native PM Lead Forms
+          const allowedFormIds = getAllowedFormIds();
+          if (!allowedFormIds.includes(formId)) {
             skipped.push({ leadgenId, formId, reason: 'Form ID not in allowlist' });
             continue;
           }
@@ -100,7 +107,11 @@ export default async function handler(req, res) {
 
           if (!rawLead.form_id) rawLead.form_id = formId;
           const saved = await upsertMetaLead(rawLead, schema);
-          processed.push(saved);
+          if (saved.skipped) {
+            skipped.push({ leadgenId, formId, reason: saved.reason });
+          } else {
+            processed.push(saved);
+          }
         }
       }
 
@@ -113,7 +124,9 @@ export default async function handler(req, res) {
       });
     } catch (err) {
       console.error('[meta-webhook] Error processing webhook:', err);
-      return res.status(500).json({ error: err.message || 'Internal Server Error' });
+      return res.status(500).json({
+        error: redactSyncErrorMessage(err?.message) || 'Internal Server Error'
+      });
     }
   }
 

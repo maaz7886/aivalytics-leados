@@ -108,7 +108,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
   const [callChoice, setCallChoice] = useState<'missed' | 'spoke' | 'invalid'>('missed');
   const [spokeFit, setSpokeFit] = useState<'Fit' | 'Not fit' | 'Builder handover'>('Fit');
   const [spokePitched, setSpokePitched] = useState<boolean>(false);
-  const [pitchDecision, setPitchDecision] = useState<'Won' | 'Demo' | 'Live session' | 'Maaz'>('Demo');
+  const [pitchDecision, setPitchDecision] = useState<'Won' | 'Pitched' | 'Demo' | 'Live session' | 'Maaz'>('Demo');
   const [showBantDetails, setShowBantDetails] = useState(false);
   const [callNote, setCallNote] = useState('');
   const [callNextStep, setCallNextStep] = useState('Try calling again');
@@ -149,8 +149,18 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
     setBantBudget(lead.bantBudget || '');
     setBantAuthority(lead.bantAuthority || '');
     setBantTimeline(lead.bantTimeline || '');
+    const st = getJourneyStatus(lead).status;
+    if (st === 'Qualified' || st === 'Pitched' || st === 'Follow-up') {
+      setCallChoice('spoke');
+      if (st === 'Pitched' || st === 'Follow-up') setSpokePitched(true);
+    } else {
+      setCallChoice('missed');
+      setSpokePitched(false);
+    }
+    setCallError(null);
   }, [
     lead.id,
+    lead.crmStage,
     lead.nextStep,
     lead.nextStepAt,
     lead.nextStepType,
@@ -231,21 +241,33 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
     setCallError(null);
 
     if (callChoice === 'invalid') {
-      logCall(lead.id, 'Invalid number', callNote || 'Invalid phone number');
-      recordJourneyEvent(
+      logCall(
         lead.id,
-        'journey_exited',
-        { exitType: 'Disqualified', reason: 'Invalid number' },
+        'Invalid number',
+        callNote || 'Invalid phone number',
+        undefined,
+        undefined,
         {
           crmStage: 'Unqualified',
           exitReason: 'Invalid number',
           exitNote: callNote || 'Invalid phone number on call',
           exitedAt: new Date().toISOString(),
           nextStep: undefined,
-          nextStepAt: undefined
+          nextStepAt: undefined,
+          nextStepType: undefined
+        },
+        {
+          eventType: 'journey_exited',
+          details: { exitType: 'Disqualified', reason: 'Invalid number' }
         }
       );
       setShowCallDrawer(false);
+      setCallNote('');
+      return;
+    }
+
+    if (callChoice === 'missed' && limits.callsAtLimit && !isAdmin) {
+      setCallError('6 missed calls limit reached over 3 days. Send the last-try WhatsApp or move this lead to Nurture.');
       return;
     }
 
@@ -254,15 +276,17 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       setExitDefaultReason('No need');
       setExitModalMode('Disqualified');
       setShowCallDrawer(false);
+      setCallNote('');
       return;
     }
 
     if (callChoice === 'spoke' && spokePitched && pitchDecision === 'Won') {
-      logCall(lead.id, 'Interested', callNote || 'Pitch accepted — Won & Enrolled');
-      recordJourneyEvent(
+      logCall(
         lead.id,
-        'journey_exited',
-        { exitType: 'Won', reason: 'Paid and enrolled' },
+        'Interested',
+        callNote || 'Pitch accepted — Won & Enrolled',
+        undefined,
+        undefined,
         {
           crmStage: 'Converted',
           paymentStatus: 'Paid',
@@ -271,10 +295,27 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
           exitedAt: new Date().toISOString(),
           exitReason: 'Won — Paid and enrolled',
           nextStep: undefined,
-          nextStepAt: undefined
+          nextStepAt: undefined,
+          nextStepType: undefined
+        },
+        {
+          eventType: 'journey_exited',
+          details: { exitType: 'Won', reason: 'Paid and enrolled' }
         }
       );
       setShowCallDrawer(false);
+      setCallNote('');
+      return;
+    }
+
+    if (
+      callChoice === 'spoke' &&
+      spokePitched &&
+      ['Demo', 'Live session', 'Maaz'].includes(pitchDecision) &&
+      limits.followupsAtLimit &&
+      !isAdmin
+    ) {
+      setCallError('Max 3 follow-ups reached. Move to Stage 5 ("Close the file") to send final choice or exit to Nurture.');
       return;
     }
 
@@ -292,9 +333,17 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       nextStepAt: dueFormatted
     };
 
+    let timelineEventType: 'journey_status_changed' | 'bant_captured' | 'journey_exited' = 'journey_status_changed';
+    let timelineDetails: Record<string, any> = {
+      toStage: nextStage,
+      nextStep: callNextStep.trim(),
+      nextStepAt: dueFormatted
+    };
+
     if (callChoice === 'missed') {
       nextStage = 'Contacting';
       extraUpdates.crmStage = 'Contacting';
+      timelineDetails.toStage = nextStage;
       setMissedCallWaPrompt(true);
     } else if (callChoice === 'spoke' && !spokePitched) {
       extraUpdates.connectedAt = lead.connectedAt || new Date().toISOString();
@@ -308,33 +357,52 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
         nextStage = 'Nurture';
         extraUpdates.crmStage = 'Nurture';
         extraUpdates.exitReason = 'Wrong programme';
-        extraUpdates.exitNote = 'Wants AI but not PM — handed over to AI Builder';
+        extraUpdates.exitNote = 'Wants AI but not PM — handed over to AI Builder script';
         extraUpdates.exitedAt = new Date().toISOString();
         extraUpdates.nextStep = undefined;
         extraUpdates.nextStepAt = undefined;
+        extraUpdates.nextStepType = undefined;
+        timelineEventType = 'journey_exited';
+        timelineDetails = { exitType: 'Nurture', reason: 'Wrong programme', handover: 'AI Builder' };
       } else {
         nextStage = 'Qualified';
         extraUpdates.crmStage = 'Qualified';
+        timelineEventType = 'bant_captured';
+        timelineDetails = {
+          toStage: nextStage,
+          bantNeed,
+          bantBudget,
+          bantAuthority,
+          bantTimeline,
+          bantResult: spokeFit,
+          nextStep: callNextStep.trim(),
+          nextStepAt: dueFormatted
+        };
       }
-
-      recordJourneyEvent(
-        lead.id,
-        'bant_captured',
-        { bantNeed, bantBudget, bantAuthority, bantTimeline, bantResult: spokeFit },
-        extraUpdates
-      );
     } else if (callChoice === 'spoke' && spokePitched) {
-      const nextFollowNum = Math.min(3, (lead.journeyFollowupCount ?? 0) + 1);
-      nextStage = journeyStatusToCanonicalStage('Follow-up', nextFollowNum);
       extraUpdates.connectedAt = lead.connectedAt || new Date().toISOString();
-      extraUpdates.crmStage = nextStage;
       extraUpdates.pitchedAt = lead.pitchedAt || new Date().toISOString();
-      extraUpdates.journeyFollowupCount = nextFollowNum;
       extraUpdates.bantNeed = bantNeed;
       extraUpdates.bantBudget = bantBudget;
       extraUpdates.bantAuthority = bantAuthority;
       extraUpdates.bantTimeline = bantTimeline;
       extraUpdates.bantResult = spokeFit;
+
+      if (pitchDecision === 'Pitched') {
+        nextStage = 'Pitched';
+        extraUpdates.crmStage = 'Pitched';
+      } else {
+        const nextFollowNum = Math.min(3, (lead.journeyFollowupCount ?? 0) + 1);
+        nextStage = journeyStatusToCanonicalStage('Follow-up', nextFollowNum);
+        extraUpdates.crmStage = nextStage;
+        extraUpdates.journeyFollowupCount = nextFollowNum;
+      }
+      timelineDetails = {
+        toStage: nextStage,
+        pitchDecision,
+        nextStep: callNextStep.trim(),
+        nextStepAt: dueFormatted
+      };
     }
 
     logCall(
@@ -347,14 +415,13 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
             action: callNextStepType,
             dueDateTime: dueFormatted,
             notes: callNextStep.trim()
-          }
-    );
-
-    recordJourneyEvent(
-      lead.id,
-      'journey_status_changed',
-      { toStage: nextStage, nextStep: callNextStep.trim(), nextStepAt: dueFormatted },
-      extraUpdates
+          },
+      undefined,
+      extraUpdates,
+      {
+        eventType: timelineEventType,
+        details: timelineDetails
+      }
     );
 
     setShowCallDrawer(false);
@@ -368,6 +435,9 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
   };
 
   const handleLogWhatsappSend = (openWa: boolean) => {
+    if (waTemplateKey === 'missed' && limits.whatsappsAtLimit && !isAdmin) {
+      return;
+    }
     const text = getActiveWaText();
     if (openWa && lead.phone) {
       const cleanPhone = lead.phone.replace(/\D/g, '');
@@ -418,6 +488,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
   };
 
   const handleOfferDiscount = () => {
+    if (currentStepNum !== 4 && !isAdmin) return;
     if (limits.discountOffered && !isAdmin) return;
     const nowIso = new Date().toISOString();
     recordJourneyEvent(
@@ -453,7 +524,8 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
     );
   };
 
-  const showDiscountButton = !exited && (currentStepNum >= 3 || limits.discountOffered);
+  // PDF Rule 2: One discount per lead, ONLY in Stage 4, tied to a real deadline
+  const showDiscountButton = !exited && (currentStepNum === 4 || limits.discountOffered);
 
   return (
     <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white space-y-3 text-xs">
@@ -505,7 +577,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
           <div className="font-semibold text-[#1E3FA8]">How the 10-Day Funnel Works:</div>
           <ul className="list-disc pl-4 space-y-0.5 text-[#3B3B37]">
             <li><strong>Days 0–3 (Contact):</strong> Call within 5 mins. Max 6 calls + 3 WhatsApps at different times.</li>
-            <li><strong>First Call (Qualify & Pitch):</strong> Check fit (goal, ~₹35k budget, timeline), share the offer, and book a dated next step.</li>
+            <li><strong>First Call (Qualify & Pitch):</strong> Check fit (goal, ₹68,999 fee, timeline), share the offer, and book a dated next step.</li>
             <li><strong>Days 1–7 (Follow-up):</strong> Max 3 follow-ups. Only 1 deadline-based discount allowed.</li>
             <li><strong>Days 7–10 (Close):</strong> Send Close-the-File WhatsApp → finish as <strong>Won</strong>, <strong>Not a Fit</strong>, or <strong>Nurture</strong>.</li>
           </ul>
@@ -904,6 +976,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
                     )}`}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() => logJourneyWhatsapp(lead.id, 'builder_handover')}
                     className="inline-flex items-center gap-1 text-[11px] text-[#0A6F3D] font-semibold hover:underline"
                   >
                     Send AI Builder WhatsApp →
@@ -931,7 +1004,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
                         />
                         <input
                           type="text"
-                          placeholder="Budget (~₹35k)"
+                          placeholder="Budget (₹68,999)"
                           value={bantBudget}
                           onChange={(e) => setBantBudget(e.target.value)}
                           className="h-7 px-2 border border-[#E6E6E3] rounded text-[11px]"
@@ -960,7 +1033,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
               {spokeFit === 'Fit' && (
                 <div className="p-2.5 bg-white border border-[#E6E6E3] rounded space-y-2">
                   <div className="font-semibold text-[11px] text-[#1F1F1D]">
-                    2. Did you pitch the ₹35,000 program?
+                    2. Did you pitch the ₹68,999 program?
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
@@ -1001,6 +1074,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
                     <div className="grid grid-cols-2 gap-1.5 pt-1">
                       {[
                         { id: 'Won', label: 'Enrolled (Won!)' },
+                        { id: 'Pitched', label: 'Heard offer — 24h callback' },
                         { id: 'Demo', label: 'Recorded demo + 24h call' },
                         { id: 'Live session', label: 'Join next live session' },
                         { id: 'Maaz', label: '15-min call with Maaz' }
@@ -1010,7 +1084,11 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
                           type="button"
                           onClick={() => {
                             setPitchDecision(opt.id as any);
-                            if (opt.id === 'Demo') {
+                            if (opt.id === 'Pitched') {
+                              setCallNextStepType('Call');
+                              setCallNextStep('Follow up on pitched offer');
+                              applyTimePreset('tomorrow11');
+                            } else if (opt.id === 'Demo') {
                               setCallNextStepType('Demo callback');
                               setCallNextStep('24h callback after recorded demo');
                               applyTimePreset('tomorrow11');
@@ -1142,11 +1220,25 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
 
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <Button type="button" variant="secondary" size="sm" onClick={() => handleLogWhatsappSend(false)} className="h-7 text-[11px]">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={waTemplateKey === 'missed' && limits.whatsappsAtLimit && !isAdmin}
+                onClick={() => handleLogWhatsappSend(false)}
+                className="h-7 text-[11px]"
+              >
                 {copiedWa ? <Check className="w-3 h-3 mr-1 text-[#0A6F3D]" /> : <Copy className="w-3 h-3 mr-1" />}
                 {copiedWa ? 'Copied' : 'Copy'}
               </Button>
-              <Button type="button" variant="primary" size="sm" onClick={() => handleLogWhatsappSend(true)} className="h-7 text-[11px]">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={waTemplateKey === 'missed' && limits.whatsappsAtLimit && !isAdmin}
+                onClick={() => handleLogWhatsappSend(true)}
+                className="h-7 text-[11px]"
+              >
                 Open WhatsApp
               </Button>
             </div>
