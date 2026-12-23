@@ -13,9 +13,26 @@ import {
   summarizeRecordedRevenue
 } from '../src/utils/offeringTemplates.ts';
 
-function createMockAppsScriptEnv(initialRows, apiHandler) {
+function createMockAppsScriptEnv(
+  initialRows,
+  apiHandler,
+  { tabIds = '1', initialTimeMs = Date.UTC(2026, 11, 24, 3, 0, 0) } = {}
+) {
   const rows = initialRows.map((r) => [...r]);
   const apiCalls = [];
+  const logs = [];
+  let nowMs = initialTimeMs;
+
+  const RealDate = Date;
+  class FakeDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(nowMs);
+      else super(...args);
+    }
+    static now() {
+      return nowMs;
+    }
+  }
 
   const mockSheet = {
     getSheetId: () => 1,
@@ -36,7 +53,7 @@ function createMockAppsScriptEnv(initialRows, apiHandler) {
 
   const sandbox = {
     console,
-    Date,
+    Date: FakeDate,
     Object,
     String,
     Number,
@@ -44,11 +61,13 @@ function createMockAppsScriptEnv(initialRows, apiHandler) {
     Math,
     JSON,
     parseInt,
+    isNaN,
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (k) => {
           if (k === 'LEADOS_API_URL') return 'https://mock.leados/api/integrations/sheet-leads';
           if (k === 'LEADOS_API_KEY') return 'test-key';
+          if (k === 'LEADOS_SHEET_TAB_IDS') return tabIds;
           return '';
         },
         setProperty: () => {}
@@ -70,10 +89,12 @@ function createMockAppsScriptEnv(initialRows, apiHandler) {
       fetch: (_url, opts) => {
         const body = JSON.parse(opts.payload);
         apiCalls.push(body);
-        const result = apiHandler(body);
+        const res = apiHandler(body, apiCalls.length);
+        const code = res.code ?? 200;
+        const payload = res.body ?? res;
         return {
-          getResponseCode: () => 200,
-          getContentText: () => JSON.stringify(result)
+          getResponseCode: () => code,
+          getContentText: () => (typeof payload === 'string' ? payload : JSON.stringify(payload))
         };
       }
     },
@@ -84,13 +105,21 @@ function createMockAppsScriptEnv(initialRows, apiHandler) {
       getScriptTimeZone: () => 'Asia/Kolkata'
     },
     Logger: {
-      log: () => {}
+      log: (msg) => logs.push(String(msg))
     }
   };
 
   const code = fs.readFileSync(path.resolve('google-apps-script/Code.gs'), 'utf8');
   vm.runInNewContext(code, sandbox);
-  return { sandbox, rows, apiCalls };
+  return {
+    sandbox,
+    rows,
+    apiCalls,
+    logs,
+    advanceMinutes: (mins) => {
+      nowMs += mins * 60 * 1000;
+    }
+  };
 }
 
 test('Item 1: Code.gs marks DuplicateReview as "Duplicate - in review" and skips on subsequent runs', () => {
@@ -109,30 +138,119 @@ test('Item 1: Code.gs marks DuplicateReview as "Duplicate - in review" and skips
   assert.equal(rows[1][3], 'Duplicate - in review');
   assert.equal(rows[1][4], '2026-12-24 10:00:00');
 
-  // Second run must skip "Duplicate - in review"
   sandbox.syncLeadsToLeadOS();
   assert.equal(apiCalls.length, 1);
 });
 
-test('Item 1: Code.gs prioritizes new leads ahead of failing Error rows so 30-row batch is never starved', () => {
+test('Item 1: 10-minute outage (10x HTTP 500) does not count against rows, and recovery syncs every lead', () => {
+  const initialRows = [
+    ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
+    ['Outage Lead 1', '9876500001', 'out1@example.com', '', ''],
+    ['Outage Lead 2', '9876500002', 'out2@example.com', '', '']
+  ];
+
+  let outageActive = true;
+  const { sandbox, rows, advanceMinutes } = createMockAppsScriptEnv(initialRows, (batch) => {
+    if (outageActive) {
+      return { code: 503, body: 'Database unavailable' };
+    }
+    return {
+      code: 200,
+      body: {
+        successCount: batch.length,
+        results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+      }
+    };
+  });
+
+  // Simulate 10 consecutive 1-minute triggers during outage
+  for (let i = 0; i < 10; i++) {
+    sandbox.syncLeadsToLeadOS();
+    advanceMinutes(1);
+  }
+  // Status must still be blank (outage never counted against individual rows)
+  assert.equal(rows[1][3], '');
+  assert.equal(rows[2][3], '');
+
+  // Recover and run
+  outageActive = false;
+  sandbox.syncLeadsToLeadOS();
+  assert.equal(rows[1][3], 'Synced');
+  assert.equal(rows[2][3], 'Synced');
+});
+
+test('Item 1: failing rows do not block new rows, and longest-waiting retries rotate fairly', () => {
   const initialRows = [['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At']];
   for (let i = 1; i <= 35; i++) {
-    initialRows.push([`Failing Lead ${i}`, `90000000${String(i).padStart(2, '0')}`, `fail${i}@example.com`, 'Error [1/5]: timeout', '']);
+    // Rows 2..36 already failed once at staggered times (row 2 oldest, row 36 newest)
+    const ts = new Date(Date.UTC(2026, 11, 24, 1, 0, 0) + i * 1000).toISOString();
+    initialRows.push([
+      `Failing Lead ${i}`,
+      `90000000${String(i).padStart(2, '0')}`,
+      `fail${i}@example.com`,
+      `Error [1/16 @ ${ts}]: row error`,
+      ''
+    ]);
   }
   initialRows.push(['Fresh Lead A', '9999988881', 'fresha@example.com', '', '']);
   initialRows.push(['Fresh Lead B', '9999988882', 'freshb@example.com', '', '']);
 
-  const { sandbox, apiCalls } = createMockAppsScriptEnv(initialRows, (batch) => ({
-    successCount: batch.length,
-    results: batch.map((r) => ({ rowId: r.rowId, status: 'Synced' }))
+  const { sandbox, rows, apiCalls } = createMockAppsScriptEnv(initialRows, (batch) => ({
+    successCount: 2,
+    results: batch.map((r) =>
+      r.email.startsWith('fresh')
+        ? { rowId: r.rowId, status: 'Synced' }
+        : { rowId: r.rowId, status: 'Error', error: 'still bad' }
+    )
   }));
 
   sandbox.syncLeadsToLeadOS();
   assert.equal(apiCalls.length, 1);
   const sentEmails = apiCalls[0].map((r) => r.email);
+  // Both fresh leads synced despite 35 failing rows ahead of them
   assert.ok(sentEmails.includes('fresha@example.com'));
   assert.ok(sentEmails.includes('freshb@example.com'));
-  assert.ok(apiCalls[0].length <= 30);
+  assert.equal(rows[36][3], 'Synced');
+  assert.equal(rows[37][3], 'Synced');
+  // First 28 oldest-waiting failing rows got retried (leaving 7), and next run will pick those 7 first
+  assert.ok(sentEmails.includes('fail1@example.com'));
+  assert.equal(sentEmails.includes('fail35@example.com'), false);
+});
+
+test('Item 1: permanently bad row ends as "Needs attention" after 16 attempts', () => {
+  const ts = new Date(Date.UTC(2026, 11, 20, 0, 0, 0)).toISOString();
+  const initialRows = [
+    ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
+    ['Bad Lead', '9999900000', 'bad@example.com', `Error [15/16 @ ${ts}]: invalid payload`, '']
+  ];
+
+  const { sandbox, rows } = createMockAppsScriptEnv(initialRows, (batch) => ({
+    successCount: 0,
+    results: batch.map((r) => ({ rowId: r.rowId, status: 'Error', error: 'invalid payload' }))
+  }));
+
+  sandbox.syncLeadsToLeadOS();
+  assert.equal(rows[1][3], 'Needs attention: invalid payload');
+});
+
+test('Item 2: missing LEADOS_SHEET_TAB_IDS stops without sending, and previewLeadOSSync is read-only', () => {
+  const initialRows = [
+    ['Full Name', 'Phone', 'Email', 'LeadOS Sync Status', 'LeadOS Synced At'],
+    ['Preview Lead', '9876543219', 'prev@example.com', '', '']
+  ];
+
+  const missingEnv = createMockAppsScriptEnv(initialRows, () => ({ results: [] }), { tabIds: '' });
+  assert.throws(() => missingEnv.sandbox.syncLeadsToLeadOS(), /LEADOS_SHEET_TAB_IDS is required/);
+  assert.equal(missingEnv.apiCalls.length, 0);
+
+  const previewEnv = createMockAppsScriptEnv(initialRows, () => ({ results: [] }), { tabIds: '1' });
+  const preview = previewEnv.sandbox.previewLeadOSSync();
+  assert.equal(previewEnv.apiCalls.length, 0);
+  assert.equal(preview.length, 1);
+  assert.equal(preview[0].name, 'Leads');
+  assert.equal(preview[0].id, '1');
+  assert.equal(preview[0].wouldSendNow, 1);
+  assert.equal(previewEnv.rows[1][3], '');
 });
 
 function createMockSupabase({ failReviewInsert = false, initialReviews = [] } = {}) {
@@ -243,9 +361,9 @@ test('Item 4: revenue counts only recorded payments, tracks missing amounts, and
   assert.equal(AI_PM_PROGRAM_FEE, 68999);
 
   const leads = [
-    { crmStage: 'Converted', paymentStatus: 'Paid', amountPaid: 35000 }, // historical enrollment at ₹35k
-    { crmStage: 'Converted', paymentStatus: 'Paid', amountPaid: 0 }, // enrolled with no amount
-    { crmStage: 'Converted', paymentStatus: 'Paid', amountPaid: undefined }, // enrolled with no amount
+    { crmStage: 'Converted', paymentStatus: 'Paid', amountPaid: 35000 },
+    { crmStage: 'Converted', paymentStatus: 'Paid', amountPaid: 0 },
+    { crmStage: 'Converted', paymentStatus: 'Paid', amountPaid: undefined },
     { crmStage: 'New Lead', paymentStatus: 'Unpaid', amountPaid: 0 }
   ];
 
@@ -254,7 +372,6 @@ test('Item 4: revenue counts only recorded payments, tracks missing amounts, and
   assert.equal(rev.recordedCount, 1);
   assert.equal(rev.unrecordedEnrolledCount, 2);
 
-  // Payouts uses actual recorded amountPaid (₹35,000 -> ₹3,500), never new ₹68,999 fee, and 0 for unrecorded
   assert.equal(calculateAiPmCommission(35000), 3500);
   assert.equal(calculateAiPmCommission(0), 0);
   assert.equal(calculateAiPmCommission(undefined), 0);
