@@ -212,15 +212,21 @@ export async function bookCallSlot(
   }
 
   if (!data?.booked) {
-    return { booked: false, reason: data?.reason || 'slot_taken', existingBookingId: data?.booking_id || null };
+    return {
+      booked: false,
+      reason: data?.reason || 'slot_taken',
+      existingBookingId: data?.booking_id || null,
+      existingSlotStartIso: data?.slot_start ? new Date(data.slot_start).toISOString() : null
+    };
   }
 
   const ist = toIstParts(slotStartMs);
   const nowIso = new Date(nowMs).toISOString();
+  const followUpErrors = [];
 
-  // Update LeadOS lead next step & timeline
+  // Update LeadOS lead next step & timeline (#7: check errors, never silently ignore)
   if (leadId) {
-    await supabase
+    const { error: leadUpdErr } = await supabase
       .from('leads')
       .update({
         next_step: `Call with ${callOwner} on ${ist.dayDateLabel} at ${ist.timeLabel} IST`,
@@ -229,8 +235,11 @@ export async function bookCallSlot(
         updated_at: nowIso
       })
       .eq('id', leadId);
+    if (leadUpdErr) {
+      followUpErrors.push(`leads update failed: ${leadUpdErr.message}`);
+    }
 
-    await supabase.from('lead_timeline').insert({
+    const { error: tlErr } = await supabase.from('lead_timeline').insert({
       id: `evt-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
       lead_id: leadId,
       event_type: 'call_booked',
@@ -245,17 +254,36 @@ export async function bookCallSlot(
       },
       created_at: nowIso
     });
+    if (tlErr) {
+      followUpErrors.push(`timeline insert failed: ${tlErr.message}`);
+    }
   }
 
   // Alert Maaz and assignee
   const assignee = conversation.assignee || settings?.default_assignee || 'Yameen';
-  await supabase.from('notifications').insert({
+  const { error: notifErr } = await supabase.from('notifications').insert({
     id: `notif-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
     title: `New Call Booked (${callOwner})`,
     content: `WhatsApp lead (${conversation.phone || conversation.id}, assignee: ${assignee}) booked a call with ${callOwner} for ${ist.dayDateLabel} at ${ist.timeLabel} IST.`,
     read: false,
     created_at: nowIso
   });
+  if (notifErr) {
+    followUpErrors.push(`notification insert failed: ${notifErr.message}`);
+  }
+
+  if (followUpErrors.length > 0) {
+    const errSummary = followUpErrors.join('; ');
+    await supabase
+      .from('call_bookings')
+      .update({
+        needs_review: true,
+        notes: `Booking follow-up error: ${errSummary}`,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', bookingId);
+    throw new Error(`Booking created (${bookingId}) but follow-up failed: ${errSummary}`);
+  }
 
   return {
     booked: true,
@@ -268,16 +296,25 @@ export async function bookCallSlot(
 }
 
 // ---------------------------------------------------------------------------
-// Admin-only booking management functions (server-side RBAC check)
+// Admin-only booking management functions (server-verified Supabase session)
 // ---------------------------------------------------------------------------
-async function assertAdminUser(supabase, actor) {
-  const email = String(actor?.email || '').trim().toLowerCase();
-  if (!email || !actor?.id) {
-    const err = new Error('Unauthorized: Admin login required.');
+async function assertAdminUser(supabase, accessToken) {
+  const token = typeof accessToken === 'string' ? accessToken.trim() : '';
+  if (!token || !supabase?.auth?.getUser) {
+    const err = new Error('Unauthorized: Server-verified admin session token required.');
     err.statusCode = 401;
     throw err;
   }
 
+  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+  const user = userData?.user;
+  if (userErr || !user?.email || !user.email_confirmed_at) {
+    const err = new Error('Unauthorized: Invalid or unconfirmed Supabase session.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const email = user.email.trim().toLowerCase();
   const { data: roster, error } = await supabase
     .from('leados_access_roster')
     .select('email, role')
@@ -292,8 +329,8 @@ async function assertAdminUser(supabase, actor) {
   return email;
 }
 
-export async function adminBlockCallTime(supabase, actor, { callOwner = 'Maaz', slotStart, slotEnd, notes = '' }) {
-  const adminEmail = await assertAdminUser(supabase, actor);
+export async function adminBlockCallTime(supabase, accessToken, { callOwner = 'Maaz', slotStart, slotEnd, notes = '' }) {
+  const adminEmail = await assertAdminUser(supabase, accessToken);
   const id = `wabk-blk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const nowIso = new Date().toISOString();
 
@@ -319,8 +356,8 @@ export async function adminBlockCallTime(supabase, actor, { callOwner = 'Maaz', 
   return data;
 }
 
-export async function adminCancelCallBooking(supabase, actor, { bookingId, reason = '' }) {
-  const adminEmail = await assertAdminUser(supabase, actor);
+export async function adminCancelCallBooking(supabase, accessToken, { bookingId, reason = '' }) {
+  const adminEmail = await assertAdminUser(supabase, accessToken);
   const nowIso = new Date().toISOString();
 
   const { data, error } = await supabase
@@ -341,52 +378,28 @@ export async function adminCancelCallBooking(supabase, actor, { bookingId, reaso
   return data;
 }
 
-export async function adminRescheduleCallBooking(supabase, actor, { bookingId, newSlotStart, newSlotEnd, notes = '' }) {
-  const adminEmail = await assertAdminUser(supabase, actor);
-  const { data: existing, error: loadErr } = await supabase
-    .from('call_bookings')
-    .select('*')
-    .eq('id', bookingId)
-    .single();
-
-  if (loadErr || !existing) {
-    throw new Error(`Booking "${bookingId}" not found.`);
-  }
-
-  const nowIso = new Date().toISOString();
-  await supabase
-    .from('call_bookings')
-    .update({ status: 'cancelled', updated_by: adminEmail, updated_at: nowIso })
-    .eq('id', bookingId);
-
+export async function adminRescheduleCallBooking(supabase, accessToken, { bookingId, newSlotStart, newSlotEnd, notes = '' }) {
+  const adminEmail = await assertAdminUser(supabase, accessToken);
   const newId = `wabk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const { data: created, error: insErr } = await supabase
-    .from('call_bookings')
-    .insert({
-      id: newId,
-      lead_id: existing.lead_id,
-      conversation_id: existing.conversation_id,
-      call_owner: existing.call_owner,
-      slot_start: new Date(newSlotStart).toISOString(),
-      slot_end: new Date(newSlotEnd).toISOString(),
-      status: 'booked',
-      rescheduled_from_id: bookingId,
-      notes: String(notes || existing.notes || ''),
-      updated_by: adminEmail,
-      created_at: nowIso,
-      updated_at: nowIso
+  const { data: created, error } = await supabase
+    .rpc('admin_reschedule_call_booking', {
+      p_booking_id: bookingId,
+      p_new_booking_id: newId,
+      p_new_slot_start: new Date(newSlotStart).toISOString(),
+      p_new_slot_end: new Date(newSlotEnd).toISOString(),
+      p_notes: String(notes || ''),
+      p_admin_email: adminEmail
     })
-    .select('*')
     .single();
 
-  if (insErr) {
-    throw new Error(`Failed to reschedule booking: ${insErr.message}`);
+  if (error || !created) {
+    throw new Error(`Failed to reschedule booking: ${error?.message || 'Unknown error'}`);
   }
   return created;
 }
 
-export async function adminMarkCallOutcome(supabase, actor, { bookingId, outcome, notes = '' }) {
-  const adminEmail = await assertAdminUser(supabase, actor);
+export async function adminMarkCallOutcome(supabase, accessToken, { bookingId, outcome, notes = '' }) {
+  const adminEmail = await assertAdminUser(supabase, accessToken);
   if (!['completed', 'missed'].includes(outcome)) {
     throw new Error('Outcome must be "completed" or "missed".');
   }

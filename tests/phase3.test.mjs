@@ -60,6 +60,10 @@ function createPgliteSupabase(db) {
         state.filters.push({ op: 'IN', col, val: Array.isArray(vals) ? vals : [] });
         return builder;
       },
+      lt(col, val) {
+        state.filters.push({ op: '<', col, val });
+        return builder;
+      },
       order(col, opts = {}) {
         state.orders.push(`"${col}" ${opts.ascending === false ? 'DESC' : 'ASC'}`);
         return builder;
@@ -277,6 +281,10 @@ async function setupPhase3Db() {
   await db.exec(sqlP3);
   await db.exec(sqlP3); // Idempotent
 
+  const sqlP3Fixes = fs.readFileSync('supabase/migrations/20261229_phase3_review_fixes.sql', 'utf8');
+  await db.exec(sqlP3Fixes);
+  await db.exec(sqlP3Fixes); // Idempotent
+
   await db.exec(`
     INSERT INTO public.leados_access_roster (email, role, assigned_salesperson) VALUES
       ('admin@example.test', 'admin', NULL),
@@ -287,7 +295,19 @@ async function setupPhase3Db() {
     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
   `);
 
-  return { db, sb: createPgliteSupabase(db), ADMIN_UID, YAMEEN_UID };
+  const sb = createPgliteSupabase(db);
+  sb.auth = {
+    getUser: async (token) => {
+      if (token === 'tok-admin') {
+        return { data: { user: { id: ADMIN_UID, email: 'admin@example.test', email_confirmed_at: new Date().toISOString() } }, error: null };
+      }
+      if (token === 'tok-yameen') {
+        return { data: { user: { id: YAMEEN_UID, email: 'yameen@example.test', email_confirmed_at: new Date().toISOString() } }, error: null };
+      }
+      return { data: { user: null }, error: { message: 'Invalid token' } };
+    }
+  };
+  return { db, sb, ADMIN_UID, YAMEEN_UID };
 }
 
 function makeTextMsg(from, wamid, body, tsSec, contactName = '') {
@@ -574,16 +594,16 @@ test('Phase 3 Booking & Slots: race condition, expired slot, full day, midnight 
 
   // Admin RBAC: sales & signed-out rejected, admin succeeds
   await assert.rejects(adminBlockCallTime(sb, null, { slotStart: targetSlot.slotStartIso, slotEnd: targetSlot.slotEndIso }), /Unauthorized/);
-  await assert.rejects(adminBlockCallTime(sb, { id: YAMEEN_UID, email: 'yameen@example.test' }, { slotStart: targetSlot.slotStartIso, slotEnd: targetSlot.slotEndIso }), /Forbidden/);
+  await assert.rejects(adminBlockCallTime(sb, 'tok-yameen', { slotStart: targetSlot.slotStartIso, slotEnd: targetSlot.slotEndIso }), /Forbidden/);
   const blkSlot = slots.find((s) => s.dateKey === '2026-12-26' && s.timeLabel === '10:00 AM');
-  const blocked = await adminBlockCallTime(sb, { id: ADMIN_UID, email: 'admin@example.test' }, { slotStart: blkSlot.slotStartIso, slotEnd: blkSlot.slotEndIso, notes: 'Busy' });
+  const blocked = await adminBlockCallTime(sb, 'tok-admin', { slotStart: blkSlot.slotStartIso, slotEnd: blkSlot.slotEndIso, notes: 'Busy' });
   assert.equal(blocked.status, 'blocked');
   const reschedSlot = slots.find((s) => s.dateKey === '2026-12-26' && s.timeLabel === '11:00 AM');
-  const resched = await adminRescheduleCallBooking(sb, { id: ADMIN_UID, email: 'admin@example.test' }, { bookingId: bookings.data[0].id, newSlotStart: reschedSlot.slotStartIso, newSlotEnd: reschedSlot.slotEndIso });
+  const resched = await adminRescheduleCallBooking(sb, 'tok-admin', { bookingId: bookings.data[0].id, newSlotStart: reschedSlot.slotStartIso, newSlotEnd: reschedSlot.slotEndIso });
   assert.equal(resched.status, 'booked');
-  const marked = await adminMarkCallOutcome(sb, { id: ADMIN_UID, email: 'admin@example.test' }, { bookingId: resched.id, outcome: 'completed' });
+  const marked = await adminMarkCallOutcome(sb, 'tok-admin', { bookingId: resched.id, outcome: 'completed' });
   assert.equal(marked.status, 'completed');
-  await adminCancelCallBooking(sb, { id: ADMIN_UID, email: 'admin@example.test' }, { bookingId: blocked.id, reason: 'Free' });
+  await adminCancelCallBooking(sb, 'tok-admin', { bookingId: blocked.id, reason: 'Free' });
 });
 
 test('Phase 3 Reminders & Tick: 1 reminder only, none at night, none >24h, concurrent tick lease, fail-closed secret', async () => {

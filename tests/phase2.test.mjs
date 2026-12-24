@@ -276,6 +276,10 @@ async function setupLocalTestDb() {
   await db.exec(sqlP3);
   await db.exec(sqlP3); // Run twice to verify idempotency
 
+  const sqlP3Fixes = fs.readFileSync('supabase/migrations/20261229_phase3_review_fixes.sql', 'utf8');
+  await db.exec(sqlP3Fixes);
+  await db.exec(sqlP3Fixes); // Run twice to verify idempotency
+
   await db.exec(`
     INSERT INTO public.leados_access_roster (email, role, assigned_salesperson) VALUES
       ('admin@example.test', 'admin', NULL),

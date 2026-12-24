@@ -56,8 +56,10 @@ export async function runWhatsAppTick(
     sendOpts = {}
   } = {}
 ) {
+  const leaseOwner = `tick-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const { data: leaseData, error: leaseErr } = await supabase.rpc('acquire_whatsapp_tick_lease', {
-    p_lease_seconds: 180
+    p_lease_seconds: 180,
+    p_owner: leaseOwner
   });
   if (leaseErr) {
     throw new Error(`Failed to acquire WhatsApp tick lease: ${leaseErr.message}`);
@@ -99,11 +101,12 @@ export async function runWhatsAppTick(
 
     const delayHours = Math.max(1, Number(settings?.reminder_delay_hours || 3));
     const delayMs = delayHours * 60 * 60 * 1000;
+    const dueCutoffIso = new Date(nowMs - delayMs).toISOString();
     const nowIso = new Date(nowMs).toISOString();
     const ist = toIstParts(nowMs);
     const inReminderHoursIst = ist.hour >= 10 && ist.hour < 21; // 10:00 AM to 9:00 PM IST
 
-    // 4. Send 3-hour reminders (or skip to call task at night / >24h)
+    // 4. Send 3-hour reminders (ordered oldest-first, filtered by due time) (#14)
     const { data: candidates } = await supabase
       .from('whatsapp_conversations')
       .select('*')
@@ -111,6 +114,8 @@ export async function runWhatsAppTick(
       .eq('opted_out', false)
       .eq('needs_review', false)
       .eq('reminder_sent', false)
+      .lt('last_auto_message_at', dueCutoffIso)
+      .order('last_auto_message_at', { ascending: true })
       .limit(batchSize);
 
     for (const conv of candidates || []) {
@@ -156,7 +161,9 @@ export async function runWhatsAppTick(
               updated_at: nowIso
             })
             .eq('id', conv.id);
-          summary.remindersSent++;
+          if (!res.duplicateSendBlocked) {
+            summary.remindersSent++;
+          }
         } else if (res?.blocked && res.reason === 'test_mode_blocked') {
           // Do not mark reminder_sent when blocked only by test_mode
           continue;
@@ -183,7 +190,7 @@ export async function runWhatsAppTick(
       }
     }
 
-    // 5. Escalate to a call task 3 hours after reminder if still no reply
+    // 5. Escalate to a call task 3 hours after reminder (ordered oldest-first, filtered by due time) (#14)
     const { data: remCandidates } = await supabase
       .from('whatsapp_conversations')
       .select('*')
@@ -191,6 +198,8 @@ export async function runWhatsAppTick(
       .eq('opted_out', false)
       .eq('reminder_sent', true)
       .eq('reminder_task_created', false)
+      .lt('reminder_at', dueCutoffIso)
+      .order('reminder_at', { ascending: true })
       .limit(batchSize);
 
     for (const conv of remCandidates || []) {
@@ -218,7 +227,7 @@ export async function runWhatsAppTick(
     return summary;
   } finally {
     try {
-      await supabase.rpc('release_whatsapp_tick_lease');
+      await supabase.rpc('release_whatsapp_tick_lease', { p_owner: leaseOwner });
     } catch {
       // Lease also expires automatically after 180s
     }

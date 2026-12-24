@@ -43,6 +43,7 @@ async function authenticateRequest(req, supabase) {
   }
 
   return {
+    accessToken: token,
     user: { id: user.id, email },
     role: roster.role,
     assignedSalesperson: roster.assigned_salesperson || null,
@@ -193,19 +194,19 @@ export async function handleWhatsAppSendAction(supabase, auth, body = {}) {
   }
 
   if (action === 'booking_block') {
-    const booking = await adminBlockCallTime(supabase, auth.user, body);
+    const booking = await adminBlockCallTime(supabase, auth.accessToken, body);
     return { ok: true, booking };
   }
   if (action === 'booking_reschedule') {
-    const booking = await adminRescheduleCallBooking(supabase, auth.user, body);
+    const booking = await adminRescheduleCallBooking(supabase, auth.accessToken, body);
     return { ok: true, booking };
   }
   if (action === 'booking_cancel') {
-    const booking = await adminCancelCallBooking(supabase, auth.user, body);
+    const booking = await adminCancelCallBooking(supabase, auth.accessToken, body);
     return { ok: true, booking };
   }
   if (action === 'booking_outcome') {
-    const booking = await adminMarkCallOutcome(supabase, auth.user, body);
+    const booking = await adminMarkCallOutcome(supabase, auth.accessToken, body);
     return { ok: true, booking };
   }
 

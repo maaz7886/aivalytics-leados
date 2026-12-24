@@ -140,19 +140,53 @@ async function isPhoneExcluded(supabase, phone) {
   return (data || []).some((r) => normalizeWhatsAppPhone(r.phone) === norm);
 }
 
-async function isLeadEnrolledOrPaid(supabase, leadId) {
-  if (!leadId) return false;
-  const { data: enrolls } = await supabase
+async function isLeadEnrolledOrPaid(supabase, lead) {
+  if (!lead?.id) return false;
+
+  const payStatus = String(lead.payment_status || '').trim().toLowerCase();
+  const enrStatus = String(lead.enrollment_status || '').trim().toLowerCase();
+  const leadStatus = String(lead.status || '').trim().toLowerCase();
+  const crmStage = String(lead.crm_stage || '').trim().toLowerCase();
+  const amountPaid = Number(lead.amount_paid || 0);
+
+  if (
+    payStatus === 'paid' ||
+    enrStatus === 'enrolled' ||
+    amountPaid > 0 ||
+    leadStatus === 'converted' ||
+    crmStage === 'converted' ||
+    crmStage === 'payment pending'
+  ) {
+    return true;
+  }
+
+  const { data: enrolls, error: enrollErr } = await supabase
     .from('enrollments')
     .select('id')
-    .eq('lead_id', leadId)
+    .eq('lead_id', lead.id)
     .limit(1);
+  if (enrollErr) {
+    await alertTeam(
+      supabase,
+      'WhatsApp Enrollment Lookup Failed',
+      `Failed to check enrollments for lead ${lead.id}: ${enrollErr.message}`
+    );
+    throw new Error(`Enrollment lookup failed: ${enrollErr.message}`);
+  }
   if (enrolls && enrolls.length > 0) return true;
 
-  const { data: payments } = await supabase
+  const { data: payments, error: payErr } = await supabase
     .from('payments')
     .select('id, status')
-    .eq('lead_id', leadId);
+    .eq('lead_id', lead.id);
+  if (payErr) {
+    await alertTeam(
+      supabase,
+      'WhatsApp Payment Lookup Failed',
+      `Failed to check payments for lead ${lead.id}: ${payErr.message}`
+    );
+    throw new Error(`Payment lookup failed: ${payErr.message}`);
+  }
   return (payments || []).some((p) =>
     ['paid', 'completed', 'success'].includes(String(p.status || '').trim().toLowerCase())
   );
@@ -181,7 +215,26 @@ async function conditionalAdvanceConversation(supabase, conv, updates) {
   return data[0];
 }
 
-async function sendAutoReply(supabase, convId, msgSpec, clientSendId, sendOpts = {}) {
+async function sendAutoReply(
+  supabase,
+  convId,
+  msgSpec,
+  clientSendId,
+  sendOpts = {},
+  inboundMsgId = '',
+  flowStep = ''
+) {
+  if (inboundMsgId && clientSendId) {
+    await supabase
+      .from('whatsapp_messages')
+      .update({
+        flow_step: flowStep || null,
+        flow_client_send_id: clientSendId,
+        flow_reply_spec: msgSpec
+      })
+      .eq('id', inboundMsgId);
+  }
+
   const res = await sendWhatsAppMessage(
     supabase,
     {
@@ -231,7 +284,9 @@ async function pauseForQuestionOrMedia(supabase, conv, wamid, settings, sendOpts
     conv.id,
     { messageType: 'text', textBody: PHASE3_TEXT.QUESTION_OR_MEDIA_HANDOFF },
     `handoff:${wamid}`,
-    sendOpts
+    sendOpts,
+    sendOpts.inboundMsgId || '',
+    'handoff'
   );
 
   await supabase
@@ -252,10 +307,23 @@ async function pauseForQuestionOrMedia(supabase, conv, wamid, settings, sendOpts
  */
 export async function handleInboundPhase3Flow(
   supabase,
-  { conv, msg, wamid, messageType, textBody },
+  { conv, msg, wamid, messageType, textBody, inboundMsgId = '', existingMessage = null },
   sendOpts = {}
 ) {
   const nowMs = sendOpts.nowMs || Date.now();
+  const replyOpts = { ...sendOpts, inboundMsgId };
+
+  // #1: If a retry occurs after the reply spec/clientSendId was already chosen, finish ONLY that exact reply
+  if (existingMessage?.flow_client_send_id && existingMessage?.flow_reply_spec) {
+    const sendRes = await sendAutoReply(
+      supabase,
+      conv.id,
+      existingMessage.flow_reply_spec,
+      existingMessage.flow_client_send_id,
+      sendOpts
+    );
+    return { action: 'retried_exact_reply', sendRes };
+  }
 
   // 1. Reactions are saved without any reply
   if (messageType === 'reaction') {
@@ -337,11 +405,19 @@ export async function handleInboundPhase3Flow(
 
   let lead = null;
   if (conv.lead_id) {
-    const { data: leadRow } = await supabase.from('leads').select('*').eq('id', conv.lead_id).maybeSingle();
+    const { data: leadRow, error: leadErr } = await supabase.from('leads').select('*').eq('id', conv.lead_id).maybeSingle();
+    if (leadErr) {
+      await alertTeam(
+        supabase,
+        'WhatsApp Lead Lookup Failed',
+        `Failed to load lead ${conv.lead_id} for conversation ${conv.id}: ${leadErr.message}`
+      );
+      throw new Error(`Lead lookup failed: ${leadErr.message}`);
+    }
     lead = leadRow || null;
   }
 
-  if (lead && (await isLeadEnrolledOrPaid(supabase, lead.id))) {
+  if (lead && (await isLeadEnrolledOrPaid(supabase, lead))) {
     await alertTeam(
       supabase,
       'Enrolled/Paid Lead Messaged on WhatsApp',
@@ -377,13 +453,28 @@ export async function handleInboundPhase3Flow(
     if (!updated) return { action: 'concurrent_step_skip' };
 
     const msgSpec = buildStep1Message({ firstName, isFreeLearning });
-    const sendRes = await sendAutoReply(supabase, conv.id, msgSpec, `reply:${wamid}:step1`, sendOpts);
+    const sendRes = await sendAutoReply(supabase, conv.id, msgSpec, `reply:${wamid}:step1`, replyOpts, inboundMsgId, 'step1');
     return { action: 'sent_step1', sendRes };
+  }
+
+  // #2: Opening burst before first Step 1 question was actually sent -> ignore without handoff/pause
+  if (conv.step === 'step1' && messageType === 'text' && !parseAnyInteractiveId(msg)) {
+    const autoMs = conv.last_auto_message_at ? Date.parse(conv.last_auto_message_at) : 0;
+    const isGreetingBurst =
+      !conv.last_auto_message_at ||
+      sendOpts.batchTriggeredStep1 ||
+      (!conv.answers?.start_timeline &&
+        Number.isFinite(autoMs) &&
+        nowMs - autoMs <= 10000 &&
+        /^(hi+|hello+|hey+|good\s*(morning|afternoon|evening)|namaste|interested|info|details)[!.\s]*$/i.test(String(textBody || '').trim()));
+    if (isGreetingBurst) {
+      return { action: 'opening_burst_ignored_no_handoff' };
+    }
   }
 
   // Media partway through -> pause and hand off
   if (['image', 'video', 'audio', 'document', 'sticker'].includes(messageType)) {
-    return pauseForQuestionOrMedia(supabase, conv, wamid, settings, sendOpts);
+    return pauseForQuestionOrMedia(supabase, conv, wamid, settings, replyOpts);
   }
 
   const interactiveId = parseAnyInteractiveId(msg);
@@ -419,7 +510,7 @@ export async function handleInboundPhase3Flow(
       ? buildStep3BMessage({ curriculumLink: settings.curriculum_link })
       : buildStep2Message({ programFee: settings.program_fee });
 
-    const sendRes = await sendAutoReply(supabase, conv.id, msgSpec, `reply:${wamid}:${targetStep}`, sendOpts);
+    const sendRes = await sendAutoReply(supabase, conv.id, msgSpec, `reply:${wamid}:${targetStep}`, replyOpts, inboundMsgId, targetStep);
     return { action: `sent_${targetStep}`, sendRes };
   }
 
@@ -471,7 +562,9 @@ export async function handleInboundPhase3Flow(
         conv.id,
         buildStep3AMessage({ slots }),
         `reply:${wamid}:step3a`,
-        sendOpts
+        replyOpts,
+        inboundMsgId,
+        'step3a'
       );
       return { action: 'sent_step3a', sendRes };
     }
@@ -481,7 +574,9 @@ export async function handleInboundPhase3Flow(
       conv.id,
       buildStep3BMessage({ curriculumLink: settings.curriculum_link }),
       `reply:${wamid}:step3b`,
-      sendOpts
+      replyOpts,
+      inboundMsgId,
+      'step3b'
     );
     return { action: 'sent_step3b', sendRes };
   }
@@ -630,7 +725,44 @@ export async function handleInboundPhase3Flow(
     });
 
     if (!bookRes.booked) {
+      // #4: If crash happened after booking same lead & slot, finish conversation update & send Step 4 confirmation
       if (bookRes.reason === 'already_booked') {
+        const sameSlot =
+          bookRes.existingSlotStartIso &&
+          Date.parse(bookRes.existingSlotStartIso) === Date.parse(slotStartIso);
+        if (sameSlot) {
+          const istSame = toIstParts(Date.parse(bookRes.existingSlotStartIso));
+          await supabase
+            .from('whatsapp_conversations')
+            .update({
+              step: 'booked',
+              booking_id: bookRes.existingBookingId,
+              answers: {
+                ...(conv.answers || {}),
+                booked_slot_start: bookRes.existingSlotStartIso,
+                booked_ist: `${istSame.dayDateLabel} at ${istSame.timeLabel} IST`
+              },
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', conv.id);
+
+          const sendRes = await sendAutoReply(
+            supabase,
+            conv.id,
+            buildStep4BookedMessage({ dayDateLabel: istSame.dayDateLabel, timeLabel: istSame.timeLabel }),
+            `reply:${wamid}:step4`,
+            replyOpts,
+            inboundMsgId,
+            'booked'
+          );
+
+          await supabase
+            .from('whatsapp_conversations')
+            .update({ automation_status: 'completed', updated_at: new Date().toISOString() })
+            .eq('id', conv.id);
+
+          return { action: 'booked_and_confirmed_recovery', bookingId: bookRes.existingBookingId, sendRes };
+        }
         return { action: 'duplicate_booking_ignored', bookingId: bookRes.existingBookingId };
       }
       // Slot was taken or expired before tap -> apologise & offer fresh slots
@@ -641,7 +773,9 @@ export async function handleInboundPhase3Flow(
         conv.id,
         buildStep3AMessage({ slots: freshSlots, bodyOverride: PHASE3_TEXT.SLOT_TAKEN_APOLOGY }),
         `reply:${wamid}:slot_taken`,
-        sendOpts
+        replyOpts,
+        inboundMsgId,
+        'step3a'
       );
       return { action: 'slot_taken_offered_new_slots', sendRes };
     }
@@ -663,7 +797,9 @@ export async function handleInboundPhase3Flow(
       conv.id,
       buildStep4BookedMessage({ dayDateLabel: ist.dayDateLabel, timeLabel: ist.timeLabel }),
       `reply:${wamid}:step4`,
-      sendOpts
+      replyOpts,
+      inboundMsgId,
+      'booked'
     );
 
     await supabase

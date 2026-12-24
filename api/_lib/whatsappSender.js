@@ -46,19 +46,22 @@ export function normalizeWhatsAppPhone(raw, { fromMeta = false } = {}) {
   const digits = str.replace(/\D/g, '');
   if (!digits) return '';
 
-  // Numbers from Meta (from, wa_id, to) already include country code
-  if (fromMeta) return `+${digits}`;
+  // Numbers from Meta (from, wa_id, to) already include country code; strip leading 00 (#16)
+  if (fromMeta) {
+    const clean = digits.replace(/^00+/, '');
+    return clean ? `+${clean}` : '';
+  }
 
-  // Stored number starting with + or 00 keeps its country code
-  if (str.startsWith('+')) return `+${digits}`;
-  if (str.startsWith('00')) {
+  // Stored number starting with + or 00 keeps its country code (strip leading 00)
+  if (str.startsWith('+') || str.startsWith('00')) {
     const rest = digits.replace(/^00+/, '');
     return rest ? `+${rest}` : '';
   }
 
-  // Add +91 ONLY to 10-digit Indian mobile (6-9) or 0 + 10-digit Indian mobile
+  // Add +91 ONLY to 10-digit Indian mobile (6-9), 0 + those 10 digits, or 91 + those 10 digits (#5)
   if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
   if (/^0[6-9]\d{9}$/.test(digits)) return `+91${digits.slice(1)}`;
+  if (/^91[6-9]\d{9}$/.test(digits)) return `+91${digits.slice(2)}`;
 
   // Unclear number: do not guess a country
   return '';
@@ -424,7 +427,7 @@ export async function sendWhatsAppMessage(
           finErr?.message || 'Failed to save Meta message ID after send',
           accessToken
         );
-        await markUncertainSend(supabase, msgId, conversationId, saveErrText);
+        await markUncertainSend(supabase, msgId, conversationId, saveErrText, waMessageId);
         return { sent: false, uncertain: true, messageId: msgId, waMessageId, error: saveErrText };
       }
 
@@ -504,10 +507,14 @@ export async function sendWhatsAppMessage(
   return { sent: false, failed: true, messageId: msgId, error: lastErrorText };
 }
 
-async function markUncertainSend(supabase, msgId, conversationId, errorText) {
+async function markUncertainSend(supabase, msgId, conversationId, errorText, waMessageId = '') {
   await supabase
     .from('whatsapp_messages')
-    .update({ delivery_status: 'uncertain', error_message: errorText })
+    .update({
+      delivery_status: 'uncertain',
+      error_message: errorText,
+      ...(waMessageId ? { wa_message_id: waMessageId } : {})
+    })
     .eq('id', msgId);
   await supabase
     .from('whatsapp_conversations')

@@ -351,81 +351,25 @@ async function handleStatusUpdate(supabase, st) {
       ? (st.errors || []).map((e) => e.title || e.message || e.code).filter(Boolean).join('; ') || 'Delivery failed'
       : '';
 
-  const { data: msg, error: selErr } = await supabase
-    .from('whatsapp_messages')
-    .select('id, delivery_status, delivery_status_at')
-    .eq('wa_message_id', wamid)
-    .maybeSingle();
-
-  if (selErr) {
-    throw new Error(`Failed to fetch message for status update: ${selErr.message}`);
-  }
-
-  // Early delivery status: outgoing message ID not saved yet -> store in whatsapp_pending_statuses
-  if (!msg) {
-    const { data: pending } = await supabase
-      .from('whatsapp_pending_statuses')
-      .select('wa_message_id, status')
-      .eq('wa_message_id', wamid)
-      .maybeSingle();
-
-    const curPendingRank = pending ? (STATUS_RANK[pending.status] ?? 0) : -1;
-    const nextRank = STATUS_RANK[nextStatus] ?? 0;
-
-    if (pending && nextStatus === 'failed' && curPendingRank >= STATUS_RANK.delivered) {
-      return { updated: false, reason: 'ignored_stale_pending_failed' };
-    }
-    if (pending && nextStatus !== 'failed' && nextRank <= curPendingRank) {
-      return { updated: false, reason: 'ignored_stale_pending_status' };
-    }
-
-    if (pending) {
-      await supabase
-        .from('whatsapp_pending_statuses')
-        .update({
-          status: nextStatus,
-          status_at: statusIso,
-          error_message: errorMsg,
-          raw_payload: st,
-          updated_at: new Date().toISOString()
-        })
-        .eq('wa_message_id', wamid);
-    } else {
-      await supabase.from('whatsapp_pending_statuses').insert({
-        wa_message_id: wamid,
-        status: nextStatus,
-        status_at: statusIso,
-        error_message: errorMsg,
-        raw_payload: st,
-        updated_at: new Date().toISOString()
-      });
-    }
-    return { updated: true, bufferedPending: true, status: nextStatus };
-  }
-
-  const currentRank = STATUS_RANK[msg.delivery_status] ?? 0;
-  const nextRank = STATUS_RANK[nextStatus] ?? 0;
-
-  if (nextStatus === 'failed' && currentRank >= STATUS_RANK.delivered) {
-    return { updated: false, reason: 'ignored_stale_failed' };
-  }
-  if (nextStatus !== 'failed' && nextRank <= currentRank) {
-    return { updated: false, reason: 'ignored_out_of_order_status' };
-  }
-
-  const { error: updErr } = await supabase
-    .from('whatsapp_messages')
-    .update({
-      delivery_status: nextStatus,
-      delivery_status_at: statusIso,
-      ...(errorMsg ? { error_message: errorMsg } : {})
+  const { data: statusRes, error: statusErr } = await supabase
+    .rpc('record_whatsapp_status_event', {
+      p_wa_message_id: wamid,
+      p_status: nextStatus,
+      p_status_at: statusIso,
+      p_error_message: errorMsg,
+      p_raw_payload: st
     })
-    .eq('id', msg.id);
+    .single();
 
-  if (updErr) {
-    throw new Error(`Failed to update delivery status: ${updErr.message}`);
+  if (statusErr) {
+    throw new Error(`Failed to record WhatsApp status event: ${statusErr.message}`);
   }
-  return { updated: true, status: nextStatus };
+
+  return {
+    updated: Boolean(statusRes?.applied || statusRes?.buffered),
+    bufferedPending: Boolean(statusRes?.buffered),
+    status: nextStatus
+  };
 }
 
 async function processChange(supabase, change, expectedPhoneNumberId, sendOpts = {}) {
@@ -441,6 +385,7 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
   const results = [];
 
   if (field === 'messages' && Array.isArray(value.messages)) {
+    const batchStep1ConvIds = new Set();
     for (const msg of value.messages) {
       const wamid = String(msg?.id || '').trim();
       if (!wamid) continue;
@@ -496,11 +441,12 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
       });
 
       let needsFlow = true;
+      let existingMessageRow = null;
       if (msgErr) {
         if (msgErr.code === '23505') {
           const { data: existingMsg } = await supabase
             .from('whatsapp_messages')
-            .select('id, applied_to_conversation, flow_processed')
+            .select('id, applied_to_conversation, flow_processed, flow_step, flow_client_send_id, flow_reply_spec')
             .eq('wa_message_id', wamid)
             .maybeSingle();
           if (!existingMsg || (existingMsg.applied_to_conversation && existingMsg.flow_processed)) {
@@ -508,6 +454,7 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
             continue;
           }
           savedMsgId = existingMsg.id;
+          existingMessageRow = existingMsg;
           needsConversationUpdate = !existingMsg.applied_to_conversation;
           needsFlow = !existingMsg.flow_processed;
         } else {
@@ -516,7 +463,8 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
       }
 
       if (needsConversationUpdate) {
-        const { error: rpcErr } = await supabase.rpc('record_whatsapp_conversation_activity', {
+        const { error: rpcErr } = await supabase.rpc('apply_whatsapp_message_to_conversation', {
+          p_msg_id: savedMsgId,
           p_conv_id: conv.id,
           p_unread_delta: 1,
           p_incoming_at: msgIso,
@@ -526,14 +474,7 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
           p_pause_automation: false
         });
         if (rpcErr) {
-          throw new Error(`Failed to update conversation activity: ${rpcErr.message}`);
-        }
-        const { error: appliedErr } = await supabase
-          .from('whatsapp_messages')
-          .update({ applied_to_conversation: true })
-          .eq('id', savedMsgId);
-        if (appliedErr) {
-          throw new Error(`Failed to mark inbound message applied_to_conversation: ${appliedErr.message}`);
+          throw new Error(`Failed to apply inbound message to conversation: ${rpcErr.message}`);
         }
       }
 
@@ -543,14 +484,27 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
           .select('*')
           .eq('id', conv.id)
           .single();
-        await handleInboundPhase3Flow(
+        const activeConv = latestConv || conv;
+        const flowOut = await handleInboundPhase3Flow(
           supabase,
-          { conv: latestConv || conv, msg, wamid, messageType, textBody },
+          {
+            conv: activeConv,
+            msg,
+            wamid,
+            messageType,
+            textBody,
+            inboundMsgId: savedMsgId,
+            existingMessage: existingMessageRow
+          },
           {
             ...sendOpts,
+            batchTriggeredStep1: batchStep1ConvIds.has(conv.id),
             nowMs: Math.max(sendOpts.nowMs || 0, Date.parse(msgIso) || 0) || Date.now()
           }
         );
+        if (flowOut?.action === 'sent_step1') {
+          batchStep1ConvIds.add(conv.id);
+        }
         const { error: flowDoneErr } = await supabase
           .from('whatsapp_messages')
           .update({ flow_processed: true })
@@ -638,7 +592,8 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
         }
       }
 
-      const { error: rpcErr } = await supabase.rpc('record_whatsapp_conversation_activity', {
+      const { error: rpcErr } = await supabase.rpc('apply_whatsapp_message_to_conversation', {
+        p_msg_id: savedMsgId,
         p_conv_id: conv.id,
         p_unread_delta: 0,
         p_incoming_at: null,
@@ -648,14 +603,7 @@ async function processChange(supabase, change, expectedPhoneNumberId, sendOpts =
         p_pause_automation: true
       });
       if (rpcErr) {
-        throw new Error(`Failed to update conversation after phone-app echo: ${rpcErr.message}`);
-      }
-      const { error: appliedErr } = await supabase
-        .from('whatsapp_messages')
-        .update({ applied_to_conversation: true })
-        .eq('id', savedMsgId);
-      if (appliedErr) {
-        throw new Error(`Failed to mark echo applied_to_conversation: ${appliedErr.message}`);
+        throw new Error(`Failed to apply phone-app echo to conversation: ${rpcErr.message}`);
       }
 
       if (conv.lead_id) {
