@@ -319,6 +319,40 @@ AIValytics
 }
 
 /**
+ * Messages for later days of the journey, copied by the caller when each is due.
+ */
+export function getFollowUpMessages(fullName: string): Array<{ id: string; day: number; title: string; text: string }> {
+  const firstName = (fullName || '').trim().split(/\s+/)[0] || 'there';
+  return [
+    {
+      id: 'followup_day3',
+      day: 3,
+      title: 'Have you tried the simulation?',
+      text: `Hi ${firstName}, have you tried the simulation yet? You step in as the Project Manager: talk to virtual stakeholders, find out what's really going wrong and decide what to do next.
+
+Start here: `
+    },
+    {
+      id: 'followup_day5',
+      day: 5,
+      title: 'How did it go?',
+      text: `Hi ${firstName}, how did the simulation go? Which decision did you find hardest? Reply here and we'll go through it on a quick call.`
+    },
+    {
+      id: 'followup_day7',
+      day: 7,
+      title: 'The offer',
+      text: `Hi ${firstName}, the next AI-Native PM Programme session starts on 9 January 2027.
+
+Programme fee: ₹68,999 (in full or in two instalments)
+Booking amount: ₹8,999
+
+Would you like to book your seat? Reply here and I'll help you with the next step.`
+    }
+  ];
+}
+
+/**
  * Messages sent right after a connected call, in the order they are sent.
  */
 export function getAfterCallMessages(fullName: string): Array<{ id: string; title: string; text: string }> {
@@ -393,6 +427,21 @@ In the simulation, you'll step into the role of a Project Manager, interact with
 Throughout the program, you'll work on 10 hands-on projects and build your own professional portfolio.
 Access the LMS: 
 Explore the platform and experience how we make AI-Native Project Management practical and industry-relevant.`
+    },
+    {
+      id: 'after_call_simulation',
+      title: 'A taste of the simulation',
+      text: `Hi ${firstName}, here is a taste of the simulation. You are the Project Manager.
+
+CEO: "Our sales team spends too long finding the right customers. Fix it."
+Sales Lead: "We don't need another dashboard. We need better leads."
+
+What do you do first?
+1. Start building
+2. Talk to the sales team
+3. Write the plan
+
+Reply 1, 2 or 3 and tell me why.`
     }
   ];
 }

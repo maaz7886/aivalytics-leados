@@ -1,20 +1,10 @@
 // src/components/CallingMode.tsx
-import React, { useState, useEffect } from 'react';
+// One lead at a time: who they are, what to say, what happened. Saving brings up the next one.
+import React, { useState, useEffect, useRef } from 'react';
 import type { Lead } from '../types';
 import { useApp } from '../context/AppContext';
-import { StageChip } from './ui/StageChip';
-import { TempTag } from './ui/TempTag';
 import { Button } from './ui/Button';
-import {
-  Phone,
-  MessageSquare,
-  X,
-  ChevronRight,
-  ChevronLeft,
-  CheckCircle2,
-  Sparkles,
-  ArrowRight
-} from 'lucide-react';
+import { Phone, MessageSquare, X, ChevronRight, ChevronLeft, Sparkles } from 'lucide-react';
 import { formatPhoneNumber, formatRelativeDue } from '../utils/tableFormatters';
 import {
   getWorkshopDirectSaleWhatsApp,
@@ -23,7 +13,20 @@ import {
 } from '../utils/offeringTemplates';
 import { LostReasonModal } from './LostReasonModal';
 import { LeadJourneySection } from './LeadJourneySection';
+import { CallLogForm } from './CallLogForm';
+import { AfterCallMessages } from './AfterCallMessages';
 import { evaluateScoringRules } from '../services/leadIngestionService';
+import { getDaysInFunnel, getJourneyStageNumber, JOURNEY_STAGES } from '../utils/leadJourney';
+import { STAGE_GUIDANCE } from '../utils/stageGuidance';
+import { CALL_OUTCOMES, isConnectedOutcome, isExitOutcome, type CallOutcomeValue } from '../utils/callOutcome';
+
+const OPENERS: Record<number, (name: string) => string> = {
+  1: (n) => `Hi ${n}, you asked about our programme. Is this a good time for two minutes?`,
+  2: (n) => `Hi ${n}, shall we see whether this fits what you need?`,
+  3: (n) => `${n}, from what you told me, here is how the programme closes that gap.`,
+  4: (n) => `Hi ${n}, you wanted to think it over. What is still on your mind?`,
+  5: (n) => `Hi ${n}, shall I hold your seat or close your file?`
+};
 
 interface CallingModeProps {
   queue: Lead[];
@@ -31,75 +34,123 @@ interface CallingModeProps {
   onOpenSidePanel?: (lead: Lead) => void;
 }
 
-export const CallingMode: React.FC<CallingModeProps> = ({
-  queue,
-  onClose,
-  onOpenSidePanel
-}) => {
+export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpenSidePanel }) => {
   const {
     updateLead,
     updateLeadStage,
     addLead,
     currentUser,
     questionBank,
-    scoringRules
+    scoringRules,
+    allLeads,
+    callActivities,
+    dailyCallGoal
   } = useApp();
 
+  // The queue is fixed when calling starts: saving a follow-up must not reshuffle it under the caller.
+  const [fixedQueue] = useState(queue);
   const [currentIndex, setCurrentIndex] = useState(0);
-  const currentLead = queue[currentIndex] || null;
+  const queued = fixedQueue[currentIndex] || null;
+  const currentLead = queued ? allLeads.find((l) => l.id === queued.id) || queued : null;
 
-  // Step 2C: Qualification state & toast feedback
+  const [outcome, setOutcome] = useState<CallOutcomeValue | ''>('');
+  const [savedOutcome, setSavedOutcome] = useState<CallOutcomeValue | null>(null);
+  const [toast, setToast] = useState('');
+  const [callStartedAt, setCallStartedAt] = useState<number | null>(null);
+  const [seconds, setSeconds] = useState(0);
+  const logRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+
   const [qualAnswers, setQualAnswers] = useState<Record<string, any>>({});
   const [qualSaved, setQualSaved] = useState(false);
-
-  // Lost modal state
   const [isLostModalOpen, setIsLostModalOpen] = useState(false);
 
-  // Keyboard navigation: Space to call, N for next, Esc to close
+  const goTo = (index: number, message = '') => {
+    setCurrentIndex(Math.max(0, Math.min(index, fixedQueue.length)));
+    setOutcome('');
+    setSavedOutcome(null);
+    setCallStartedAt(null);
+    setSeconds(0);
+    setToast(message);
+    setQualSaved(false);
+    const next = allLeads.find((l) => l.id === fixedQueue[index]?.id) || fixedQueue[index];
+    setQualAnswers(next?.customFields || {});
+  };
+  const handleNextLead = () => goTo(currentIndex + 1);
+
+  useEffect(() => {
+    setQualAnswers(fixedQueue[0]?.customFields || {});
+  }, [fixedQueue]);
+
+  useEffect(() => {
+    if (callStartedAt === null) return;
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - callStartedAt) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [callStartedAt]);
+
+  // Each lead starts at the top, with the keys working and not the button behind the overlay
+  useEffect(() => {
+    overlayRef.current?.scrollTo(0, 0);
+    overlayRef.current?.focus({ preventScroll: true });
+  }, [currentIndex]);
+
+  // Keys: 1-9 pick the outcome, Enter saves, N skips, Esc closes
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
-      ) {
-        return;
-      }
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'n' || e.key === 'N') {
-        if (currentIndex < queue.length - 1) {
-          handleNextLead();
-        }
+      const target = e.target as HTMLElement;
+      if (isLostModalOpen || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      const picked = CALL_OUTCOMES[Number(e.key) - 1];
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'n' || e.key === 'N') goTo(currentIndex + 1);
+      else if (picked && !savedOutcome) setOutcome(picked.value);
+      else if (e.key === 'Enter' && !['BUTTON', 'A', 'SUMMARY'].includes(target.tagName)) {
+        logRef.current?.querySelector('form')?.requestSubmit();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentIndex, queue.length, onClose]);
+  });
 
-  // Sync qualification answers when switching lead
-  useEffect(() => {
-    setQualSaved(false);
-    if (currentLead) {
-      setQualAnswers(currentLead.customFields || {});
-    } else {
-      setQualAnswers({});
-    }
-  }, [currentIndex, currentLead]);
+  const myName = currentUser?.name;
+  const today = new Date().toDateString();
+  const todaysCalls = callActivities.filter(
+    (c) => c.salesperson === myName && new Date(c.timestamp).toDateString() === today
+  );
+  const connectedToday = todaysCalls.filter((c) => isConnectedOutcome(c.outcome)).length;
+  const goalShare = dailyCallGoal ? Math.min(todaysCalls.length / dailyCallGoal, 1) : 0;
+
+  const stats = (
+    <div className="flex items-center gap-5">
+      <div className="text-right">
+        <div className="text-xl font-extrabold text-[#5BD6A0] tabular-nums">{connectedToday}</div>
+        <div className="text-xs text-[#A9B3C7]">connected today</div>
+      </div>
+      <div className="flex items-center gap-2">
+        <svg width="52" height="52" viewBox="0 0 56 56" role="img" aria-label="Daily call goal progress">
+          <circle cx="28" cy="28" r="23" fill="none" stroke="#2A3450" strokeWidth="6" />
+          <circle cx="28" cy="28" r="23" fill="none" stroke="#FFB547" strokeWidth="6" strokeLinecap="round" strokeDasharray={`${(goalShare * 144.5).toFixed(1)} 144.5`} transform="rotate(-90 28 28)" />
+        </svg>
+        <div>
+          <div className="text-xl font-extrabold tabular-nums">{todaysCalls.length}/{dailyCallGoal}</div>
+          <div className="text-xs text-[#A9B3C7]">calls today</div>
+        </div>
+      </div>
+    </div>
+  );
 
   if (!currentLead) {
     return (
-      <div className="fixed inset-0 z-50 bg-[#1F1F1D]/60 backdrop-blur-xs flex items-center justify-center p-4">
-        <div className="bg-white border border-[#E6E6E3] rounded-[8px] p-6 max-w-sm w-full text-center space-y-3">
-          <CheckCircle2 className="w-10 h-10 text-[#17673A] mx-auto" />
-          <h3 className="text-base font-semibold text-[#1F1F1D]">Queue Completed!</h3>
-          <p className="text-xs text-[#6B6B66]">
-            Great job! You have called and logged all leads in this action queue.
-          </p>
-          <Button variant="primary" onClick={onClose} className="w-full">
-            Return to My Day
-          </Button>
-        </div>
+      <div className="fixed inset-0 z-50 bg-[#0E1320] text-[#F2F4F8] flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <h2 className="text-4xl font-extrabold">Queue cleared</h2>
+        {toast && <div role="status" className="text-sm text-[#5BD6A0] font-bold">{toast}</div>}
+        {stats}
+        {currentIndex > 0 && (
+          <button type="button" onClick={() => goTo(currentIndex - 1)} className="text-sm underline">
+            Go back to the last lead
+          </button>
+        )}
+        <Button variant="primary" onClick={onClose}>Return to My Day</Button>
       </div>
     );
   }
@@ -112,20 +163,19 @@ export const CallingMode: React.FC<CallingModeProps> = ({
   const isConverted =
     currentLead.crmStage === 'Converted' || currentLead.enrollmentStatus === 'Enrolled';
 
-  const dueInfo = formatRelativeDue(currentLead.nextTask?.dueDateTime || currentLead.nextFollowUp);
+  const dueInfo = formatRelativeDue(currentLead.nextStepAt || currentLead.nextTask?.dueDateTime || currentLead.nextFollowUp);
+  const firstName = currentLead.fullName.split(' ')[0];
+  const stageNum = getJourneyStageNumber(currentLead);
+  const lastNote = currentLead.callNotesHistory?.[0]?.rawNotes;
+  const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const phoneDigits = (currentLead.phone || '').replace(/\D/g, '');
 
-  const handleNextLead = () => {
-    if (currentIndex < queue.length - 1) {
-      setCurrentIndex(currentIndex + 1);
-    } else {
-      onClose();
-    }
-  };
-
-  const handlePrevLead = () => {
-    if (currentIndex > 0) {
-      setCurrentIndex(currentIndex - 1);
-    }
+  const handleSaved = (saved: CallOutcomeValue) => {
+    setCallStartedAt(null);
+    setOutcome('');
+    // A connected call has messages to send, so the caller moves on when ready.
+    if (isConnectedOutcome(saved) && !isExitOutcome(saved)) setSavedOutcome(saved);
+    else goTo(currentIndex + 1, `${firstName} saved.`);
   };
 
   // Save Qualification custom fields & scoring cleanly without duplicating call logging
@@ -203,172 +253,118 @@ export const CallingMode: React.FC<CallingModeProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#1F1F1D]/70 backdrop-blur-[2px] flex items-center justify-center p-3 select-none text-[#1F1F1D]">
-      <div className="w-full max-w-5xl h-[92vh] bg-white border border-[#E6E6E3] rounded-[8px] shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
-        {/* TOP BAR: Queue counter + Navigation + Exit */}
-        <div className="h-13 px-4 border-b border-[#E6E6E3] bg-[#F7F7F5] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1F1F1D]">
-              <Phone className="w-4 h-4 text-[#3B4BDB]" />
-              <span>Calling Mode</span>
-            </div>
-            <span className="text-[#6B6B66] text-xs">|</span>
-            <span className="text-xs font-medium text-[#6B6B66] tabular-nums">
-              Lead <strong className="text-[#1F1F1D]">{currentIndex + 1}</strong> of {queue.length}
-            </span>
+    <div ref={overlayRef} tabIndex={-1} className="fixed inset-0 z-50 overflow-y-auto outline-none bg-[#0E1320] text-[#F2F4F8]">
+      <div className="min-h-full p-4 md:p-6 flex flex-col gap-4 max-w-[1500px] mx-auto">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-lg font-extrabold">Calling Mode</div>
+            <div className="text-xs text-[#A9B3C7]">Keys 1–9 pick the outcome · Enter saves · N skips · Esc leaves</div>
           </div>
-
           <div className="flex items-center gap-2">
-            <button
-              onClick={handlePrevLead}
-              disabled={currentIndex === 0}
-              className="p-1 text-[#6B6B66] hover:text-[#1F1F1D] disabled:opacity-30 rounded hover:bg-white"
-              title="Previous lead"
-            >
+            <button type="button" aria-label="Previous lead" onClick={() => goTo(currentIndex - 1)} disabled={currentIndex === 0} className="p-2 rounded-lg hover:bg-[#171E2F] disabled:opacity-30">
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <button
-              onClick={handleNextLead}
-              disabled={currentIndex === queue.length - 1}
-              className="p-1 text-[#6B6B66] hover:text-[#1F1F1D] disabled:opacity-30 rounded hover:bg-white"
-              title="Skip / Next lead (N)"
-            >
+            <progress aria-label="Queue progress" max={fixedQueue.length} value={currentIndex} className="w-40 h-2 accent-[#5BD6A0]" />
+            <span className="text-xs text-[#A9B3C7] tabular-nums">Lead {currentIndex + 1} of {fixedQueue.length}</span>
+            <button type="button" aria-label="Skip to next lead" onClick={handleNextLead} className="p-2 rounded-lg hover:bg-[#171E2F]">
               <ChevronRight className="w-4 h-4" />
             </button>
-            <button
-              onClick={onClose}
-              className="p-1 text-[#6B6B66] hover:text-[#1F1F1D] rounded hover:bg-white ml-2"
-              title="Exit Calling Mode (Esc)"
-            >
-              <X className="w-4 h-4" />
+          </div>
+          <div className="flex items-center gap-4">
+            {stats}
+            <button type="button" aria-label="Exit Calling Mode" onClick={onClose} className="p-2 rounded-lg hover:bg-[#171E2F]">
+              <X className="w-5 h-5" />
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* 2-COLUMN MAIN BODY */}
-        <div className="flex-1 overflow-hidden grid grid-cols-1 md:grid-cols-2 divide-x divide-[#E6E6E3]">
-          {/* LEFT COLUMN: Candidate Profile & Meta Answers */}
-          <div className="overflow-y-auto p-5 space-y-4 bg-white">
-            {/* Header info */}
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <StageChip stage={currentLead.crmStage} />
-                <TempTag
-                  temperature={
-                    ((currentLead as any).temperature ||
-                      (currentLead as any).leadTemperature ||
-                      'Warm') as any
-                  }
-                />
-              </div>
-
-              <h2 className="text-2xl font-semibold text-[#1F1F1D] leading-tight">
-                {currentLead.fullName}
-              </h2>
-              <div className="text-xs text-[#6B6B66] mt-0.5">
-                {currentLead.currentRole || 'Product Manager'} at{' '}
-                {currentLead.currentCompany || 'Tech Corp'}
-              </div>
-            </div>
-
-            {/* BIG CALL BUTTON */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <a
-                href={`tel:${currentLead.phone}`}
-                className="h-12 flex items-center justify-center gap-2 bg-[#3B4BDB] hover:bg-[#2F3CB8] text-white text-sm font-semibold rounded-[6px] shadow-xs transition-colors"
-              >
-                <Phone className="w-4 h-4" />
-                <span>Call ({formatPhoneNumber(currentLead.phone)})</span>
-              </a>
-
-              <a
-                href={`https://wa.me/${(currentLead.phone || '').replace(/\D/g, '')}?text=Hi%20${encodeURIComponent(
-                  currentLead.fullName.split(' ')[0]
-                )},%20reaching%20out%20from%20AIValytics.`}
-                target="_blank"
-                rel="noreferrer"
-                className="h-12 flex items-center justify-center gap-2 border border-[#E6E6E3] hover:bg-[#F3F4F6] text-[#1F1F1D] text-sm font-medium rounded-[6px] transition-colors"
-              >
-                <MessageSquare className="w-4 h-4 text-[#059669]" />
-                <span>WhatsApp</span>
-              </a>
-            </div>
-
-            {/* Next Action Box */}
-            <div
-              className={`p-3 rounded-[6px] border text-xs space-y-1 ${
-                dueInfo.isOverdue
-                  ? 'bg-[#FEF3F2] border-[#FECDCA]'
-                  : 'bg-[#EEF0FD] border-[#3B4BDB]/20'
-              }`}
-            >
-              <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span className={dueInfo.isOverdue ? 'text-[#B42318]' : 'text-[#3B4BDB]'}>
-                  Scheduled Task: {currentLead.nextTask?.taskType || 'Call'}
-                </span>
-                <span
-                  className={`tabular-nums ${
-                    dueInfo.isOverdue ? 'text-[#B42318] font-bold' : 'text-[#6B6B66]'
-                  }`}
-                >
-                  {dueInfo.text}
-                </span>
-              </div>
-              <p className="text-[#1F1F1D] text-xs font-medium">
-                {currentLead.nextTask?.notes || currentLead.nextFollowUp || 'No specific notes'}
-              </p>
-            </div>
-
-            {/* Meta Qualification Form Answers */}
-            <div className="border border-[#E6E6E3] rounded-[6px] p-3 text-xs space-y-2">
-              <div className="font-semibold text-[#1F1F1D] border-b border-[#E6E6E3] pb-1">
-                Qualification Responses (Meta Ad Form)
-              </div>
-              <div>
-                <span className="text-[11px] text-[#6B6B66]">Program Interested In:</span>
-                <div className="font-medium text-[#1F1F1D]">{currentLead.programName}</div>
-              </div>
-              <div>
-                <span className="text-[11px] text-[#6B6B66]">Experience Level:</span>
-                <div className="font-medium text-[#1F1F1D]">
-                  {currentLead.yearsOfExperience || currentLead.experience || '5–8 years'}
-                </div>
-              </div>
-              <div>
-                <span className="text-[11px] text-[#6B6B66]">Primary Career Goal:</span>
-                <div className="font-medium text-[#1F1F1D]">
-                  {currentLead.primaryGoal ||
-                    currentLead.goal ||
-                    'Upskill and transition into AI product role'}
-                </div>
-              </div>
-              <div>
-                <span className="text-[11px] text-[#6B6B66]">Key Blocker / Challenge:</span>
-                <div className="font-medium text-[#1F1F1D]">
-                  {currentLead.mainChallenge ||
-                    currentLead.blocker ||
-                    'Needs practical hands-on agent orchestration experience'}
-                </div>
-              </div>
-            </div>
-
-            {/* Open full side panel trigger */}
-            {onOpenSidePanel && (
-              <button
-                type="button"
-                onClick={() => onOpenSidePanel(currentLead)}
-                className="text-xs text-[#3B4BDB] hover:underline font-medium block"
-              >
-                View full candidate history & notes in side panel →
-              </button>
-            )}
+        {toast && (
+          <div role="status" className="self-center flex items-center gap-3 px-5 py-2 rounded-full bg-[#5BD6A0] text-[#0E1320] text-sm font-extrabold">
+            {toast}
+            <button type="button" onClick={() => goTo(currentIndex - 1)} className="underline">Go back</button>
           </div>
+        )}
 
-            {/* RIGHT COLUMN: Single-Source 10-Day Lead Journey + Qualification Q&A + Queue Nav */}
-          <div className="overflow-y-auto p-5 space-y-4 bg-[#F7F7F5]/40 flex flex-col justify-between">
-            <div className="space-y-4">
-              <LeadJourneySection lead={currentLead} />
+        <main key={currentLead.id} className="grid gap-4 items-start lg:grid-cols-[minmax(0,3fr)_minmax(0,5fr)_minmax(0,4fr)] animate-in slide-in-from-right-8 fade-in duration-300 motion-reduce:animate-none">
+          <section className="rounded-2xl bg-[#171E2F] p-5 space-y-4">
+            <div className="inline-block px-3 py-1 rounded-full text-xs font-bold text-[#0E1320]" style={{ background: dueInfo.isOverdue ? '#FF9C9C' : '#FFB547' }}>
+              {dueInfo.isOverdue ? `Overdue · ${dueInfo.text}` : dueInfo.text || 'In your queue'}
+            </div>
+            <div>
+              <h2 className="text-3xl font-extrabold leading-tight break-words">{currentLead.fullName}</h2>
+              <div className="text-sm text-[#A9B3C7]">
+                {[currentLead.currentRole, currentLead.currentCompany].filter(Boolean).join(' · ') || currentLead.programName}
+              </div>
+            </div>
+            <div className="text-sm">
+              <div className="text-lg font-bold tabular-nums">{formatPhoneNumber(currentLead.phone)}</div>
+              <div className="text-[#A9B3C7] break-all">{currentLead.email || '—'}</div>
+            </div>
+            <a
+              href={`tel:${currentLead.phone}`}
+              onClick={() => { setSeconds(0); setCallStartedAt(Date.now()); }}
+              className="h-14 flex items-center justify-center gap-2 rounded-xl text-base font-extrabold text-[#0E1320]"
+              style={{ background: callStartedAt === null ? '#5BD6A0' : '#FF9C9C' }}
+            >
+              <Phone className="w-5 h-5" />
+              {callStartedAt === null ? `Call ${firstName}` : `On call ${clock}`}
+            </a>
+            <a
+              href={`https://wa.me/${phoneDigits}?text=Hi%20${encodeURIComponent(firstName)},%20reaching%20out%20from%20AIValytics.`}
+              target="_blank"
+              rel="noreferrer"
+              className="h-10 flex items-center justify-center gap-2 rounded-xl border border-[#3A4668] text-sm font-semibold"
+            >
+              <MessageSquare className="w-4 h-4 text-[#5BD6A0]" /> WhatsApp
+            </a>
+            <div className="space-y-2">
+              <div className="text-sm font-bold">10-day journey · Day {Math.max(1, getDaysInFunnel(currentLead))}</div>
+              <ol className="space-y-2">
+                {JOURNEY_STAGES.map((st) => (
+                  <li key={st.step} className="flex items-center gap-3 text-sm">
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border-[3px] shrink-0"
+                      style={{
+                        borderColor: st.step < stageNum ? '#5BD6A0' : st.step === stageNum ? '#FFB547' : '#3A4668',
+                        background: st.step < stageNum ? '#5BD6A0' : 'transparent'
+                      }}
+                    />
+                    <span className={st.step === stageNum ? 'font-extrabold' : 'text-[#A9B3C7]'}>{st.label}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+            <div className="flex flex-col items-start gap-2 text-xs">
+              {onOpenSidePanel && (
+                <button type="button" onClick={() => onOpenSidePanel(currentLead)} className="text-[#FFB547] font-semibold hover:underline">
+                  Full history and notes →
+                </button>
+              )}
+              <button type="button" onClick={() => setIsLostModalOpen(true)} className="text-[#FF9C9C] hover:underline">
+                Mark Lost / Disqualified…
+              </button>
+            </div>
+          </section>
 
+          <section className="space-y-3 min-w-0">
+            <div className="rounded-2xl bg-[#F6F3EC] text-[#141A29] p-6 space-y-4">
+              <div className="text-sm font-extrabold text-[#7A4A00]">Say this now · {JOURNEY_STAGES[stageNum - 1].label}</div>
+              {!isAiBuilder && (
+                <>
+                  <p className="text-2xl font-semibold leading-snug">{OPENERS[stageNum](firstName)}</p>
+                  <ul className="space-y-2">
+                    {STAGE_GUIDANCE[stageNum].map((line) => (
+                      <li key={line} className="rounded-xl bg-white px-4 py-3 text-base">{line}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {isAiBuilder && <p className="text-xl font-semibold">Hi {firstName}, shall I send you the workshop details?</p>}
+              <div className="border-t border-[#D9D3C5] pt-3 text-sm text-[#4A5268] break-words">
+                <strong className="text-[#141A29]">Last time:</strong> {lastNote || 'No calls yet.'}
+              </div>
+            </div>
+            <div className="text-[#1F1F1D]">
               {/* AI BUILDER OPTIONS (Shown only for Builder leads; AI-PM uses 10-Day Lead Journey above) */}
               {isAiBuilder && (
                 <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
@@ -440,6 +436,11 @@ export const CallingMode: React.FC<CallingModeProps> = ({
                 </div>
               )}
 
+            </div>
+            <details className="rounded-xl bg-white text-[#1F1F1D] p-3 text-xs">
+              <summary className="cursor-pointer font-semibold">Journey tools and qualification questions</summary>
+              <div className="pt-3 space-y-3">
+                <LeadJourneySection lead={currentLead} />
               {/* Step 2C: Custom Call Qualification Q&A (when questions exist) */}
               {((questionBank || []).filter(q => q.programScope === 'All' || q.programScope === (isAiBuilder ? 'AI Builder' : 'AI-PM'))).length > 0 && (
                 <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
@@ -509,27 +510,48 @@ export const CallingMode: React.FC<CallingModeProps> = ({
                 </div>
               )}
 
-              {/* Queue Footer Controls */}
-              <div className="border border-[#E6E6E3] rounded-[8px] p-3 bg-white text-xs flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setIsLostModalOpen(true)}
-                  className="text-xs text-[#8E2424] hover:underline font-medium cursor-pointer"
-                >
-                  Mark Lost / Disqualified…
-                </button>
-
-                <Button type="button" variant="primary" size="md" onClick={handleNextLead}>
-                  <span>Next Lead (N)</span>
-                  <ArrowRight className="w-4 h-4 ml-1.5" />
-                </Button>
               </div>
+            </details>
+          </section>
+
+          <section ref={logRef} className="rounded-2xl bg-white text-[#1F1F1D] p-4 space-y-3 min-w-0">
+            {savedOutcome ? (
+              <>
+                <div role="status" className="text-base font-extrabold text-[#17673A]">Call saved. Send the messages, then move on.</div>
+                <AfterCallMessages lead={currentLead} />
+                <Button type="button" variant="primary" onClick={handleNextLead} className="w-full">Next lead (N)</Button>
+              </>
+            ) : (
+              <>
+                <div className="text-base font-extrabold">What happened?</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {CALL_OUTCOMES.map((o, i) => (
+                    <button
+                      key={o.value}
+                      type="button"
+                      aria-pressed={outcome === o.value}
+                      // A mouse click must not take focus, or Enter would press this again instead of saving
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setOutcome(o.value)}
+                      className={`min-h-11 flex items-center gap-2 px-2 py-1 rounded-lg border-2 text-left text-xs font-semibold ${
+                        outcome === o.value ? 'border-[#B77400] bg-[#FFF3DC]' : 'border-[#E6E6E3] hover:border-[#B77400]'
+                      }`}
+                    >
+                      <span className="w-5 h-5 shrink-0 rounded bg-[#171E2F] text-white flex items-center justify-center">{i + 1}</span>
+                      {o.label}
+                    </button>
+                  ))}
+                </div>
+                <CallLogForm key={currentLead.id} lead={currentLead} outcome={outcome} onClose={() => setOutcome('')} onSaved={handleSaved} />
+              </>
+            )}
+            <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B66]">
+              <Sparkles className="w-3 h-3" /> Saving brings up the next person.
             </div>
-          </div>
-        </div>
+          </section>
+        </main>
       </div>
 
-      {/* Lost Reason Modal */}
       <LostReasonModal
         isOpen={isLostModalOpen}
         leadName={currentLead.fullName}

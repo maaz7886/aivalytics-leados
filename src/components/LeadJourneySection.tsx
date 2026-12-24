@@ -22,11 +22,12 @@ import {
   getMissedCallWhatsApp,
   getLastTryBeforeNurtureWhatsApp,
   getCloseTheFileWhatsApp,
-  AI_PM_PROGRAM_FEE
+  getFollowUpMessages,
 } from '../utils/offeringTemplates';
 import { lastCallOutcome } from '../utils/followUp';
 import { AfterCallMessages } from './AfterCallMessages';
 import { CallLogForm } from './CallLogForm';
+import { STAGE_GUIDANCE } from '../utils/stageGuidance';
 import {
   CALL_OUTCOMES,
   connectionSummary,
@@ -52,33 +53,6 @@ const CALL_CHOICES = [
   { id: 'missed', label: 'Not Connected', preset: 'Did Not Receive Call', activeCls: 'bg-[#FFFAEB] text-[#B54708] border-[#F59E0B]/50' },
   { id: 'invalid', label: 'Invalid Number', preset: 'Invalid number', activeCls: 'bg-[#FEE4E2] text-[#B42318] border-[#B42318]/40' }
 ] as const;
-
-// What the caller does at each stage (from the "Lead Journey" doc).
-const STAGE_GUIDANCE: Record<number, string[]> = {
-  1: [
-    'Call at different times: morning, lunch, evening.',
-    'After every missed call, send the no-answer WhatsApp.'
-  ],
-  2: [
-    'Need: what is their gap, and the hardest part of their day?',
-    `Budget: are they comfortable investing ₹${AI_PM_PROGRAM_FEE.toLocaleString('en-IN')} in their career?`,
-    'Authority: do they decide, or does someone else (family, company)?',
-    'Timeline: can they start in the next batch?'
-  ],
-  3: [
-    `One pain from their day → one thing they will build → one mentor → the price (₹${AI_PM_PROGRAM_FEE.toLocaleString('en-IN')}) → stay quiet for 8 seconds.`,
-    'Not yet? Book one with a date: recorded demo (callback in 24 hours), next live session, or 15 minutes with Maaz.'
-  ],
-  4: [
-    'Follow-up 1: "What did you think of the demo or session?" Then ask again.',
-    'Follow-up 2: answer their one real worry.',
-    'Follow-up 3: the real deadline (batch start, seats, or the one discount).'
-  ],
-  5: [
-    'Send the "close the file" WhatsApp and make one call.',
-    'Give them permission to say no. No or silence moves them to Nurture.'
-  ]
-};
 
 function formatWhen(value?: string): string {
   if (!value) return '—';
@@ -164,6 +138,8 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
   const [discountDeadline, setDiscountDeadline] = useState(() =>
     new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10)
   );
+
+  const [copiedFollowUp, setCopiedFollowUp] = useState('');
 
   // Exit modal
   const [exitModalMode, setExitModalMode] = useState<ExitMode | null>(null);
@@ -256,6 +232,22 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
     }
     logJourneyWhatsapp(lead.id, waTemplateKey);
     setMissedCallWaPrompt(false);
+  };
+
+  // These mention the AI PM fee and simulation, so Builder and workshop leads do not get them
+  const followUps = /builder|workshop/i.test(lead.programName || '') ? [] : getFollowUpMessages(lead.fullName);
+  const dueFollowUpId = [...followUps].reverse().find((m) => daysInFunnel >= m.day)?.id;
+
+  // Timeline entry only: like the after-call messages, these do not count towards the WhatsApp limit
+  const sendFollowUp = async (id: string, text: string, openWa: boolean) => {
+    if (openWa) {
+      const phone = (lead.phone || '').replace(/\D/g, '');
+      window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
+    } else {
+      await navigator.clipboard.writeText(text);
+      setCopiedFollowUp(id);
+    }
+    recordJourneyEvent(lead.id, 'whatsapp_logged', { templateType: id });
   };
 
   const handleCloseFileReply = (reply: '1' | '2' | '3') => {
@@ -439,10 +431,10 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       </div>
 
       {!exited && (
-        <div className="p-2.5 rounded-[6px] border border-[#C7D0FA] bg-[#EEF0FD]/60 text-[11px] text-[#1F1F1D]">
-          <div className="font-semibold text-[#1E3FA8]">
-            Now: {JOURNEY_STAGES[currentStepNum - 1].label}
-          </div>
+        <details className="p-2.5 rounded-[6px] border border-[#C7D0FA] bg-[#EEF0FD]/60 text-[11px] text-[#1F1F1D]">
+          <summary className="cursor-pointer font-semibold text-[#1E3FA8]">
+            What to say now: {JOURNEY_STAGES[currentStepNum - 1].label}
+          </summary>
           <ul className="list-disc pl-4 mt-1 space-y-0.5">
             {STAGE_GUIDANCE[currentStepNum].map((line) => (
               <li key={line}>{line}</li>
@@ -459,7 +451,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
               </ul>
             </details>
           )}
-        </div>
+        </details>
       )}
 
       <dl className="grid grid-cols-3 gap-1.5 text-center">
@@ -476,10 +468,10 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       </dl>
 
       {/* Stuck Warning Banner (only if stuck) */}
-      {stuckInfo.stuck && (
+      {stuckInfo.reasons.some((r) => !r.startsWith('Missing next step')) && (
         <div className="p-2 bg-[#FEF3F2] border border-[#FECDCA] rounded-[6px] flex items-center gap-2 text-[#B42318] font-medium text-[11px]">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          <span>Needs attention: {stuckInfo.reasons.join(' · ')}</span>
+          <span>Needs attention: {stuckInfo.reasons.filter((r) => !r.startsWith('Missing next step')).join(' · ')}</span>
         </div>
       )}
 
@@ -867,6 +859,36 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
             </div>
           )}
         </div>
+      )}
+
+      {!exited && followUps.length > 0 && (
+        <details className="p-2.5 rounded-[6px] border border-[#E6E6E3] bg-white">
+          <summary className="cursor-pointer font-semibold text-[#1F1F1D]">Follow-up messages (days 3, 5 and 7)</summary>
+          <div className="mt-2 space-y-2">
+            {followUps.map((m) => (
+              <div key={m.id} className="rounded-[6px] border border-[#E6E6E3] bg-[#FAFAF9] p-2 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-[#1F1F1D]">
+                    Day {m.day}: {m.title}
+                    {m.id === dueFollowUpId && <span className="ml-1.5 text-[11px] font-semibold text-[#B54708]">Due now</span>}
+                  </span>
+                  <span className="flex gap-1.5">
+                    <Button type="button" variant="secondary" size="sm" onClick={() => sendFollowUp(m.id, m.text, false)} className="h-7 text-[11px]">
+                      {copiedFollowUp === m.id ? 'Copied' : 'Copy'}
+                    </Button>
+                    <Button type="button" variant="primary" size="sm" onClick={() => sendFollowUp(m.id, m.text, true)} className="h-7 text-[11px]">
+                      Open WhatsApp
+                    </Button>
+                  </span>
+                </div>
+                {m.id === 'followup_day3' && (
+                  <div className="text-[11px] text-[#8A4B00]">Type the simulation link after "Start here:" before you send.</div>
+                )}
+                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] text-[#1F1F1D]">{m.text}</pre>
+              </div>
+            ))}
+          </div>
+        </details>
       )}
 
       {/* Single Discount Drawer */}
