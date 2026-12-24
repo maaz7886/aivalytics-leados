@@ -8,6 +8,7 @@ import { TempTag } from './ui/TempTag';
 import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
 import { OfferCardModal } from './OfferCardModal';
+import { SentChecklist } from './SentChecklist';
 import { LeadJourneySection } from './LeadJourneySection';
 import { LeadWhatsAppSection } from './LeadWhatsAppSection';
 import {
@@ -365,6 +366,8 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
           </button>
         )}
         {offerCardFor === lead.id && <OfferCardModal lead={lead} onClose={() => setOfferCardFor(null)} />}
+
+        <SentChecklist key={lead.id} leadId={lead.id} />
 
         {/* 4. DETAILS (mobile number, email, created date and contact counts) */}
         <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5">
