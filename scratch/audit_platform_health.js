@@ -40,11 +40,11 @@ async function runAudit() {
     console.log(`✅ Tasks Table Connected: ${tasks.length} tasks loaded`);
     report.supabaseDb.tasksCount = tasks.length;
 
-    // Check Abhishek Raneja
-    const { data: abhishek, error: abhErr } = await supabase.from('leads').select('*').eq('id', 'lead-meta-abhishek-raneja');
-    if (abhErr || !abhishek || abhishek.length === 0) throw new Error('Abhishek Raneja record missing from Supabase');
-    console.log(`✅ Verified Abhishek Raneja in Supabase: Phone=${abhishek[0].phone}, Goal=${abhishek[0].primary_goal}`);
-    report.supabaseDb.abhishekVerified = true;
+    // Check Arjun Sample
+    const { data: sampleLead, error: sampleErr } = await supabase.from('leads').select('*').eq('id', 'lead-demo-arjun-sample');
+    if (sampleErr || !sampleLead || sampleLead.length === 0) throw new Error('Arjun Sample record missing from Supabase');
+    console.log(`✅ Verified Arjun Sample in Supabase: Phone=${sampleLead[0].phone}, Goal=${sampleLead[0].primary_goal}`);
+    report.supabaseDb.sampleLeadVerified = true;
   } catch (err) {
     console.error('❌ Supabase Audit Failed:', err);
     report.supabaseDb.error = err.message;
@@ -96,19 +96,19 @@ async function runAudit() {
     await page.goto(`${BASE_URL}/programs/ai-pm`, { waitUntil: 'networkidle', timeout: 30000 });
     await page.waitForTimeout(3000);
 
-    // Search by Phone: +918857041481
-    console.log('Testing live instant search for "+918857041481"...');
+    // Search by Phone: +919000000001
+    console.log('Testing live instant search for "+919000000001"...');
     const searchInput = page.locator('input[placeholder*="Search by name or mobile number"]');
-    await searchInput.fill('8857041481');
+    await searchInput.fill('9000000001');
     await page.waitForTimeout(1500);
 
-    // Screenshot 2: Search results matching Abhishek
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'audit_2_search_abhishek.png') });
-    console.log('📸 Captured audit_2_search_abhishek.png');
+    // Screenshot 2: Search results matching Arjun
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'audit_2_search_sample_lead.png') });
+    console.log('📸 Captured audit_2_search_sample_lead.png');
 
     // Open Lead Detail Modal
-    console.log('Opening Abhishek Raneja modal...');
-    const nameHeading = page.locator('h4:has-text("Abhishek Raneja")').first();
+    console.log('Opening Arjun Sample modal...');
+    const nameHeading = page.locator('h4:has-text("Arjun Sample")').first();
     await nameHeading.click();
     await page.waitForTimeout(2000);
 

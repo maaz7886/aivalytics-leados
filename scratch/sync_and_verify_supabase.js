@@ -49,13 +49,13 @@ async function checkSync() {
   const detailsSent = leads.filter((l) => l.crm_stage === 'Details Sent on WhatsApp');
   console.log(`\n📲 "Details Sent on WhatsApp" leads in Supabase: ${detailsSent.length}`);
 
-  // 5. Check Abhishek Raneja
-  const abhishek = leads.find((l) => (l.full_name || '').includes('Abhishek Raneja') || (l.phone || '').includes('8857041481'));
-  if (abhishek) {
-    console.log('\n👤 Abhishek Raneja lead record:');
-    console.log(abhishek);
+  // 5. Check Arjun Sample
+  const sampleLead = leads.find((l) => (l.full_name || '').includes('Arjun Sample') || (l.phone || '').includes('9000000001'));
+  if (sampleLead) {
+    console.log('\n👤 Arjun Sample lead record:');
+    console.log(sampleLead);
   } else {
-    console.log('\n⚠️ Abhishek Raneja not found in sample query.');
+    console.log('\n⚠️ Arjun Sample not found in sample query.');
   }
 }
 

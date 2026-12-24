@@ -23,11 +23,11 @@ async function verify() {
     await page.waitForTimeout(3000);
 
     const searchInput = page.locator('input[placeholder*="Search by name or mobile number"]');
-    await searchInput.fill('Abhishek');
+    await searchInput.fill('Arjun');
     await page.waitForTimeout(1500);
 
-    console.log('Opening Abhishek Raneja lead detail modal...');
-    const nameHeading = page.locator('h4:has-text("Abhishek Raneja")').first();
+    console.log('Opening Arjun Sample lead detail modal...');
+    const nameHeading = page.locator('h4:has-text("Arjun Sample")').first();
     await nameHeading.click();
     await page.waitForTimeout(2500);
 

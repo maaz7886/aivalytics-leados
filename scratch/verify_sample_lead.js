@@ -5,7 +5,7 @@ const ARTIFACT_DIR = 'C:/Users/maaza/.gemini/antigravity/brain/9450d9b1-d5d8-4b0
 const BASE_URL = 'https://aivalytics-leados.vercel.app';
 
 async function verify() {
-  console.log('🚀 Starting verification of Abhishek Raneja modal click...');
+  console.log('🚀 Starting verification of Arjun Sample modal click...');
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
@@ -23,19 +23,19 @@ async function verify() {
     await page.waitForTimeout(3000);
 
     const searchInput = page.locator('input[placeholder*="Search by name or mobile number"]');
-    await searchInput.fill('Abhishek');
+    await searchInput.fill('Arjun');
     await page.waitForTimeout(1500);
 
-    console.log('Clicking h4 with text Abhishek Raneja...');
-    const nameHeading = page.locator('h4:has-text("Abhishek Raneja")').first();
+    console.log('Clicking h4 with text Arjun Sample...');
+    const nameHeading = page.locator('h4:has-text("Arjun Sample")').first();
     await nameHeading.click();
     await page.waitForTimeout(2000);
 
     // Wait for LeadDetailModal to appear
     await page.locator('text=Form Qualifying Questions & Responses').waitFor({ state: 'visible', timeout: 10000 });
 
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'abhishek_modal_qualifying.png') });
-    console.log('📸 Captured abhishek_modal_qualifying.png successfully!');
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'sample_lead_modal_qualifying.png') });
+    console.log('📸 Captured sample_lead_modal_qualifying.png successfully!');
 
     console.log('🎉 Verification completed successfully!');
   } catch (err) {

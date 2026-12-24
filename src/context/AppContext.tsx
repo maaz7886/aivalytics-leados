@@ -189,13 +189,13 @@ export function normalizeLeadArchitecture(lead: Lead): Lead {
   };
 }
 
-// Pre-populated realistic demo lead: Abhishek Raneja & Rahul Sharma
+// Pre-populated realistic demo lead: Arjun Sample & Rahul Sharma
 const initialLeads: Lead[] = [
   {
-    id: 'lead-meta-abhishek-raneja',
-    fullName: 'Abhishek Raneja',
-    phone: '+918857041481',
-    email: 'learn.ardigital@gmail.com',
+    id: 'lead-demo-arjun-sample',
+    fullName: 'Arjun Sample',
+    phone: '+919000000001',
+    email: 'arjun.sample@example.com',
     city: 'Bengaluru',
     state: 'Karnataka',
     country: 'India',
@@ -251,7 +251,7 @@ const initialLeads: Lead[] = [
     intentScore: 90,
     leadScore: 91,
     leadHealthScore: 95,
-    aiSummary: 'Abhishek is a seasoned PM with 5–8 years experience looking to increase earning potential immediately. Main hurdle is understanding which AI skills are genuinely relevant, plus price sensitivity around the fee. Recommended approach: demonstrate tangible agentic PM workflows and offer payment in full or in two installments.',
+    aiSummary: 'Arjun is a seasoned PM with 5–8 years experience looking to increase earning potential immediately. Main hurdle is understanding which AI skills are genuinely relevant, plus price sensitivity around the fee. Recommended approach: demonstrate tangible agentic PM workflows and offer payment in full or in two installments.',
     nextBestAction: 'Place call between 6 PM – 9 PM. Pitch ROI on earning potential and address relevance of AI skills for PMs.',
     conversionProbability: 88,
     temperature: 'Hot',
@@ -265,7 +265,7 @@ const initialLeads: Lead[] = [
     ],
     likelyDesiredOutcome: 'Transition from traditional PM execution to AI-orchestrated delivery with 30-50% earning uplift.',
     recommendedPositioning: 'Position AI-PM as an ROI-generating career catalyst rather than an academic course.',
-    recommendedOpening: 'Hi Abhishek, saw you are leading program operations and looking to immediately boost your earning potential with practical AI skills. Calling to share how our PMs automate 40% of sprint reporting using agent workflows.',
+    recommendedOpening: 'Hi Arjun, saw you are leading program operations and looking to immediately boost your earning potential with practical AI skills. Calling to share how our PMs automate 40% of sprint reporting using agent workflows.',
     discoveryQuestions: [
       'Which daily PM tasks take up most of your bandwidth right now (sprint tracking, stakeholder updates, SOPs)?',
       'If you could automate manual status tracking and lead AI workflows, what salary or role tier are you targeting?'

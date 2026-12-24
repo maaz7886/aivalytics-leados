@@ -93,7 +93,7 @@ Direct live queries against `https://rremewvutfmfkawuuckl.supabase.co` revealed 
 ## 4. Technical & Product Feedback
 
 1. **Unify Program Pricing Across Database & UI:**
-   - The PDF workflow specifies **~₹35,000** for AI-Native PM, seeded sample `Abhishek` uses `₹34,999`, live Supabase `public.programs` currently stores `ai-pm` at **`15000.00`** (with `ai-gtm` `44999`, `ai-fellowship` `299999`, and no `workshop-3day` row), and legacy dashboard/program pages still calculate revenue using `49999`. Reconcile `public.programs` rows and centralize revenue calculations to read dynamic `program.price` rather than hardcoded constants.
+   - The PDF workflow specifies **~₹35,000** for AI-Native PM, seeded sample `Arjun` uses `₹34,999`, live Supabase `public.programs` currently stores `ai-pm` at **`15000.00`** (with `ai-gtm` `44999`, `ai-fellowship` `299999`, and no `workshop-3day` row), and legacy dashboard/program pages still calculate revenue using `49999`. Reconcile `public.programs` rows and centralize revenue calculations to read dynamic `program.price` rather than hardcoded constants.
 2. **Move AI Evaluation Calls Server-Side:**
    - [`src/lib/aiEngine.ts`](src/lib/aiEngine.ts) supports client-side `GROQ_API_KEY` stored in `localStorage` or `VITE_GROQ_API_KEY`. Any `VITE_*` secret is bundled publicly into browser JS. Wire lead evaluation to the existing Supabase Edge Function (`supabase/functions/evaluate-lead/index.ts`) so API keys remain strictly server-side.
 3. **Retire Unused Legacy Pages/Components & Enable Route Code-Splitting:**
