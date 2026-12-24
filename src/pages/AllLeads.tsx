@@ -4,6 +4,7 @@ import { useLocation, useNavigate, Navigate } from 'react-router-dom';
 import { useApp, canManageLeads } from '../context/AppContext';
 import type { Lead, Stage } from '../types';
 import { DataTable, ALL_COLUMNS } from '../components/ui/DataTable';
+import { useAllSentMarks } from '../utils/useAllSentMarks';
 import { KanbanView } from '../components/ui/KanbanView';
 import { CalendarView } from '../components/ui/CalendarView';
 import { SidePanel } from '../components/ui/SidePanel';
@@ -57,6 +58,16 @@ interface FilterCondition {
   value: string;
 }
 
+// Layouts saved before the column existed would otherwise never show it
+function withSentColumn(prefs: UserViewPreferences | null | undefined) {
+  if (!prefs || prefs.columnOrder.includes('sent')) return prefs;
+  return {
+    ...prefs,
+    columnOrder: [...prefs.columnOrder, 'sent'],
+    visibleColumns: [...prefs.visibleColumns, 'sent']
+  };
+}
+
 export default function AllLeads() {
   const {
     allLeads,
@@ -86,11 +97,12 @@ export default function AllLeads() {
   const canManage = canManageLeads(currentUser);
 
   const currentUserId = currentUser?.id || 'default_user';
+  const sentByLead = useAllSentMarks(canManage);
 
   // Stored preferences per view
   const [viewPrefs, setViewPrefs] = useState<UserViewPreferences>(() => {
     return (
-      getUserViewPrefs(activeSavedView, currentUserId) || {
+      withSentColumn(getUserViewPrefs(activeSavedView, currentUserId)) || {
         visibleColumns: ALL_COLUMNS.map((c) => c.id),
         columnOrder: ALL_COLUMNS.map((c) => c.id),
         columnWidths: {},
@@ -103,7 +115,7 @@ export default function AllLeads() {
 
   // Re-load preferences when active view changes
   useEffect(() => {
-    const loaded = getUserViewPrefs(activeSavedView, currentUserId);
+    const loaded = withSentColumn(getUserViewPrefs(activeSavedView, currentUserId));
     if (loaded) {
       setViewPrefs(loaded);
     } else {
@@ -905,7 +917,7 @@ export default function AllLeads() {
           <div className="absolute top-14 left-80 z-50 w-64 bg-white border border-[#E6E6E3] rounded-[8px] shadow-lg p-2.5 text-xs space-y-2 animate-in fade-in duration-150">
             <div className="font-semibold text-[#1F1F1D] px-1">Column Visibility</div>
             <div className="max-h-64 overflow-y-auto space-y-1">
-              {availableColumns.filter((c) => c.id !== 'select' && c.id !== 'name').map((col) => {
+              {availableColumns.filter((c) => c.id !== 'select' && c.id !== 'name' && (c.id !== 'sent' || canManage)).map((col) => {
                 const isChecked = viewPrefs.visibleColumns.includes(col.id);
                 const isCustom = col.id.startsWith('cf_');
                 return (
@@ -1050,6 +1062,7 @@ export default function AllLeads() {
               setIsLostModalOpen(true);
             }}
             visibleColumns={viewPrefs.visibleColumns}
+            sentByLead={sentByLead}
             columnWidths={viewPrefs.columnWidths}
             onColumnWidthChange={(colId, w) => {
               updateAndSavePrefs({
