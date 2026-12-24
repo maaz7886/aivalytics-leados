@@ -21,7 +21,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { formatPhoneNumber, formatRelativeTime } from '../utils/tableFormatters';
-import { evaluateScoringRules, humanizeQuestionLabel } from '../services/leadIngestionService';
+import { evaluateScoringRules } from '../services/leadIngestionService';
 import {
   getWorkshopDirectSaleWhatsApp,
   getWebinarInviteWhatsApp,
@@ -60,8 +60,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
     updatePaymentState,
     addCallNote,
     currentUser,
-    submissions = [],
-    questionAnswers = [],
     questionBank = [],
     scoringRules = []
   } = useApp();
@@ -112,8 +110,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
   const [remarksText, setRemarksText] = useState('');
   const [remarksSaved, setRemarksSaved] = useState(false);
 
-  // Step 2C: Answers & Qualification State
-  const [showAllSubmissions, setShowAllSubmissions] = useState(false);
+  // Step 2C: Qualification State
   const [qualAnswers, setQualAnswers] = useState<Record<string, any>>({});
   const [qualSaved, setQualSaved] = useState(false);
 
@@ -129,7 +126,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
     }
   }, [lead]);
 
-  const leadSubmissions = submissions.filter((s) => s.contactId === lead?.id);
   const isBuilderLead = lead?.programId === 'workshop-3day' || lead?.programName?.toLowerCase().includes('builder');
   const programScopeFilter = isBuilderLead ? 'AI Builder' : 'AI-PM';
   const relevantQuestions = questionBank.filter(
@@ -515,57 +511,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
           </div>
         )}
 
-        {/* 4. META LEAD QUALIFICATION & TRANSLATED ANSWERS */}
-        {(lead.isQualified !== null && lead.isQualified !== undefined ||
-          (lead.answers && Object.keys(lead.answers).length > 0)) && (
-          <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5 bg-[#FAFAF9]">
-            <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-1.5">
-              <div className="font-semibold text-[#1F1F1D] text-[13px]">
-                Meta Form Qualification & Answers
-              </div>
-              {lead.isQualified === true && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#DDF4E4] text-[#17673A]">
-                  Qualified
-                </span>
-              )}
-              {lead.isQualified === false && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEE4E2] text-[#B42318]">
-                  Unqualified
-                </span>
-              )}
-            </div>
-
-            {lead.qualificationReason && (
-              <div
-                className={`p-2 rounded-[6px] text-[11px] border ${
-                  lead.isQualified === false
-                    ? 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
-                    : 'bg-white border-[#E6E6E3] text-[#1F1F1D]'
-                }`}
-              >
-                <span className="font-semibold">Reason: </span>
-                {lead.qualificationReason}
-              </div>
-            )}
-
-            {lead.answers && Object.keys(lead.answers).length > 0 && (
-              <div className="grid grid-cols-1 gap-1.5 pt-1">
-                {Object.entries(lead.answers).map(([question, answer]) => (
-                  <div
-                    key={question}
-                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 py-1 border-b border-[#E6E6E3]/60 last:border-b-0"
-                  >
-                    <span className="text-[11px] text-[#6B6B66]">{question}</span>
-                    <span className="text-[11px] font-medium text-[#1F1F1D] sm:text-right">
-                      {String(answer || '—')}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* 3b. WHATSAPP ACTIVITY (Answers, Booked Call, Recent Messages) */}
         <LeadWhatsAppSection leadId={lead.id} />
 
@@ -869,99 +814,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
           </div>
         </div>
 
-        {/* 5B. ANSWERS SECTION (Grouped by Submission, Newest First) */}
-        <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-3">
-          <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-2">
-            <div>
-              <span className="font-semibold text-[#1F1F1D] text-[13px]">
-                Question Answers & Form Submissions
-              </span>
-              <div className="text-[11px] text-[#6B6B66]">
-                {leadSubmissions.length > 0
-                  ? `${leadSubmissions.length} recorded submissions`
-                  : 'Meta Ads primary intake'}
-              </div>
-            </div>
-
-            {leadSubmissions.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setShowAllSubmissions(!showAllSubmissions)}
-                className="text-[11px] text-[#3B4BDB] hover:underline font-medium cursor-pointer"
-              >
-                {showAllSubmissions ? 'Show Latest Only' : `Show All (${leadSubmissions.length})`}
-              </button>
-            )}
-          </div>
-
-          {/* Submissions List */}
-          {leadSubmissions.length > 0 ? (
-            <div className="space-y-3">
-              {(showAllSubmissions ? leadSubmissions : leadSubmissions.slice(0, 1)).map((sub) => {
-                const subAnswers = questionAnswers.filter((a) => a.submissionId === sub.id);
-                return (
-                  <div key={sub.id} className="border border-[#E6E6E3] rounded-md p-2.5 space-y-2 bg-white">
-                    <div className="flex items-center justify-between text-[11px] border-b border-[#E6E6E3] pb-1">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#EEF0FD] text-[#3B4BDB] border border-[#C5CDFA]">
-                        {sub.source}: {sub.sourceName}
-                      </span>
-                      <span className="text-[#6B6B66] font-mono">
-                        {new Date(sub.submittedAt).toLocaleDateString()} {new Date(sub.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      {subAnswers.length > 0 ? (
-                        subAnswers.map((ans) => (
-                          <div key={ans.id} className="text-[11px]">
-                            <span className="text-[#6B6B66] block">{ans.questionLabel}</span>
-                            <span className="font-medium text-[#1F1F1D]">{ans.answerLabel}</span>
-                          </div>
-                        ))
-                      ) : sub.rawPayload ? (
-                        Object.entries(sub.rawPayload).map(([k, v]) => (
-                          <div key={k} className="text-[11px]">
-                            <span className="text-[#6B6B66] block">{humanizeQuestionLabel(k)}</span>
-                            <span className="font-medium text-[#1F1F1D]">{String(v)}</span>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="text-[11px] text-[#6B6B66] italic">No question pairs in payload</div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            /* Fallback to core lead answers if no multi-submissions exist yet */
-            <div className="space-y-2 text-[11px]">
-              <div>
-                <span className="text-[#6B6B66] block">Experience:</span>
-                <span className="font-medium text-[#1F1F1D]">{lead.yearsOfExperience || lead.experience || '5–8 years'}</span>
-              </div>
-              <div>
-                <span className="text-[#6B6B66] block">Current Role & Company:</span>
-                <span className="font-medium text-[#1F1F1D]">
-                  {lead.currentRole || 'Product Manager'} at {lead.currentCompany || 'Tech Corp'}
-                </span>
-              </div>
-              <div>
-                <span className="text-[#6B6B66] block">Primary Goal:</span>
-                <span className="font-medium text-[#1F1F1D]">
-                  {lead.primaryGoal || lead.goal || 'Upskill in AI and increase earning potential'}
-                </span>
-              </div>
-              <div>
-                <span className="text-[#6B6B66] block">Main Challenge / Blocker:</span>
-                <span className="font-medium text-[#1F1F1D]">
-                  {lead.mainChallenge || lead.blocker || 'Need practical AI project workflows'}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
         {/* 6. TABS (Timeline | Calls | Notes | Payments) */}
         <div className="border border-[#E6E6E3] rounded-[8px] overflow-hidden">
           {/* Tab buttons */}
@@ -1019,7 +871,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
               <div className="space-y-2">
                 {leadCalls.length === 0 ? (
                   <div className="text-xs text-[#6B6B66] py-3 text-center">
-                    No calls logged yet. Use "Log a Call" in Lead Journey above.
+                    No calls logged yet. Use Connected or Not Connected in the 10-Day Journey above.
                   </div>
                 ) : (
                   <div className="border border-[#E6E6E3] rounded-[6px] overflow-hidden text-xs">

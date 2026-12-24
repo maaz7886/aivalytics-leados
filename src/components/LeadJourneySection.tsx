@@ -1,6 +1,6 @@
 // src/components/LeadJourneySection.tsx
 import React, { useState, useEffect } from 'react';
-import type { Lead, Stage } from '../types';
+import type { Lead } from '../types';
 import { useApp } from '../context/AppContext';
 import { StageChip } from './ui/StageChip';
 import { Button } from './ui/Button';
@@ -16,31 +16,76 @@ import {
   getLimitState,
   getRealNextStep,
   getSuggestedAction,
-  journeyStatusToCanonicalStage,
   type JourneyNextStepType
 } from '../utils/leadJourney';
 import {
   getMissedCallWhatsApp,
   getLastTryBeforeNurtureWhatsApp,
   getCloseTheFileWhatsApp,
-  getAiPmFallbackToBuilderWhatsApp
+  AI_PM_PROGRAM_FEE
 } from '../utils/offeringTemplates';
+import { lastCallOutcome } from '../utils/followUp';
+import { AfterCallMessages } from './AfterCallMessages';
+import { CallLogForm } from './CallLogForm';
+import {
+  CALL_OUTCOMES,
+  connectionSummary,
+  isConnectedOutcome,
+  isMissedOutcome,
+  type CallOutcomeValue
+} from '../utils/callOutcome';
 import {
   AlertTriangle,
   CheckCircle2,
-  PhoneCall,
   MessageSquare,
   Copy,
   Check,
   Tag,
-  ShieldAlert,
   RotateCcw,
   HelpCircle,
   CalendarClock,
   Pencil,
-  ChevronDown,
-  ChevronUp
 } from 'lucide-react';
+
+const CALL_CHOICES = [
+  { id: 'spoke', label: 'Connected', preset: '', activeCls: 'bg-[#DDF4E4] text-[#17673A] border-[#17673A]/40' },
+  { id: 'missed', label: 'Not Connected', preset: 'Did Not Receive Call', activeCls: 'bg-[#FFFAEB] text-[#B54708] border-[#F59E0B]/50' },
+  { id: 'invalid', label: 'Invalid Number', preset: 'Invalid number', activeCls: 'bg-[#FEE4E2] text-[#B42318] border-[#B42318]/40' }
+] as const;
+
+// What the caller does at each stage (from the "Lead Journey" doc).
+const STAGE_GUIDANCE: Record<number, string[]> = {
+  1: [
+    'Call at different times: morning, lunch, evening.',
+    'After every missed call, send the no-answer WhatsApp.'
+  ],
+  2: [
+    'Need: what is their gap, and the hardest part of their day?',
+    `Budget: are they comfortable investing ₹${AI_PM_PROGRAM_FEE.toLocaleString('en-IN')} in their career?`,
+    'Authority: do they decide, or does someone else (family, company)?',
+    'Timeline: can they start in the next batch?'
+  ],
+  3: [
+    `One pain from their day → one thing they will build → one mentor → the price (₹${AI_PM_PROGRAM_FEE.toLocaleString('en-IN')}) → stay quiet for 8 seconds.`,
+    'Not yet? Book one with a date: recorded demo (callback in 24 hours), next live session, or 15 minutes with Maaz.'
+  ],
+  4: [
+    'Follow-up 1: "What did you think of the demo or session?" Then ask again.',
+    'Follow-up 2: answer their one real worry.',
+    'Follow-up 3: the real deadline (batch start, seats, or the one discount).'
+  ],
+  5: [
+    'Send the "close the file" WhatsApp and make one call.',
+    'Give them permission to say no. No or silence moves them to Nurture.'
+  ]
+};
+
+function formatWhen(value?: string): string {
+  if (!value) return '—';
+  const d = new Date(value.replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+}
 
 interface LeadJourneySectionProps {
   lead: Lead;
@@ -78,7 +123,7 @@ const QUICK_TIME_PRESETS: Array<{ id: '2h' | 'tomorrow11' | 'tomorrow17' | '2day
 ];
 
 export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) => {
-  const { currentUser, logCall, logJourneyWhatsapp, recordJourneyEvent } = useApp();
+  const { currentUser, logJourneyWhatsapp, recordJourneyEvent } = useApp();
   const isAdmin = currentUser?.role === 'Admin';
   const callerName = currentUser?.name || 'Yameen';
 
@@ -91,6 +136,8 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
   const limits = getLimitState(lead);
   const realNextStep = getRealNextStep(lead);
   const suggestedAction = getSuggestedAction(lead);
+  const lastOutcome = lastCallOutcome(lead.callNotesHistory);
+  const connection = connectionSummary(lead.callNotesHistory);
 
   // Help guide toggle
   const [showGuide, setShowGuide] = useState(false);
@@ -103,26 +150,9 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
     realNextStep.at ? realNextStep.at.replace(' ', 'T').slice(0, 16) : getPresetDateTime('tomorrow11')
   );
 
-  // Simple Guided Call Drawer
-  const [showCallDrawer, setShowCallDrawer] = useState(false);
-  const [callChoice, setCallChoice] = useState<'missed' | 'spoke' | 'invalid'>('missed');
-  const [spokeFit, setSpokeFit] = useState<'Fit' | 'Not fit' | 'Builder handover'>('Fit');
-  const [spokePitched, setSpokePitched] = useState<boolean>(false);
-  const [pitchDecision, setPitchDecision] = useState<'Won' | 'Pitched' | 'Demo' | 'Live session' | 'Maaz'>('Demo');
-  const [showBantDetails, setShowBantDetails] = useState(false);
-  const [callNote, setCallNote] = useState('');
-  const [callNextStep, setCallNextStep] = useState('Try calling again');
-  const [callNextStepType, setCallNextStepType] = useState<JourneyNextStepType>('Call');
-  const [callNextAt, setCallNextAt] = useState(() => getPresetDateTime('4h'));
-  const [activeTimePreset, setActiveTimePreset] = useState<string>('4h');
-  const [callError, setCallError] = useState<string | null>(null);
+  // Call outcome: null means the call form is closed
+  const [callOutcome, setCallOutcome] = useState<CallOutcomeValue | '' | null>(null);
   const [missedCallWaPrompt, setMissedCallWaPrompt] = useState(false);
-
-  // BANT fields
-  const [bantNeed, setBantNeed] = useState(lead.bantNeed || '');
-  const [bantBudget, setBantBudget] = useState(lead.bantBudget || '');
-  const [bantAuthority, setBantAuthority] = useState(lead.bantAuthority || '');
-  const [bantTimeline, setBantTimeline] = useState(lead.bantTimeline || '');
 
   // WhatsApp & Close-the-file drawer
   const [showWaDrawer, setShowWaDrawer] = useState(false);
@@ -145,30 +175,18 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
     setNextStepAt(
       realNextStep.at ? realNextStep.at.replace(' ', 'T').slice(0, 16) : getPresetDateTime('tomorrow11')
     );
-    setBantNeed(lead.bantNeed || '');
-    setBantBudget(lead.bantBudget || '');
-    setBantAuthority(lead.bantAuthority || '');
-    setBantTimeline(lead.bantTimeline || '');
-    const st = getJourneyStatus(lead).status;
-    if (st === 'Qualified' || st === 'Pitched' || st === 'Follow-up') {
-      setCallChoice('spoke');
-      if (st === 'Pitched' || st === 'Follow-up') setSpokePitched(true);
-    } else {
-      setCallChoice('missed');
-      setSpokePitched(false);
-    }
-    setCallError(null);
   }, [
     lead.id,
     lead.crmStage,
     lead.nextStep,
     lead.nextStepAt,
-    lead.nextStepType,
-    lead.bantNeed,
-    lead.bantBudget,
-    lead.bantAuthority,
-    lead.bantTimeline
+    lead.nextStepType
   ]);
+
+  // Never carry a half-filled call form over to the next lead
+  useEffect(() => {
+    setCallOutcome(null);
+  }, [lead.id]);
 
   // Auto-pick best WhatsApp template when opening WhatsApp drawer
   const openSmartWhatsapp = () => {
@@ -180,27 +198,8 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       setWaTemplateKey('missed');
     }
     setShowWaDrawer((v) => !v);
-    setShowCallDrawer(false);
+    setCallOutcome(null);
     setShowDiscountDrawer(false);
-  };
-
-  const applyTimePreset = (preset: '2h' | '4h' | 'tomorrow11' | 'tomorrow17' | '2days') => {
-    setActiveTimePreset(preset);
-    setCallNextAt(getPresetDateTime(preset));
-  };
-
-  const handleSelectCallChoice = (choice: 'missed' | 'spoke' | 'invalid') => {
-    setCallChoice(choice);
-    setCallError(null);
-    if (choice === 'missed') {
-      setCallNextStepType('Call');
-      setCallNextStep('Try calling again');
-      applyTimePreset('4h');
-    } else if (choice === 'spoke') {
-      setCallNextStepType('Call');
-      setCallNextStep('Follow-up call');
-      applyTimePreset('tomorrow11');
-    }
   };
 
   const handleSaveNextStep = (e: React.FormEvent) => {
@@ -234,198 +233,6 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       }
     );
     setEditingNextStep(false);
-  };
-
-  const handleGuidedCallSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setCallError(null);
-
-    if (callChoice === 'invalid') {
-      logCall(
-        lead.id,
-        'Invalid number',
-        callNote || 'Invalid phone number',
-        undefined,
-        undefined,
-        {
-          crmStage: 'Unqualified',
-          exitReason: 'Invalid number',
-          exitNote: callNote || 'Invalid phone number on call',
-          exitedAt: new Date().toISOString(),
-          nextStep: undefined,
-          nextStepAt: undefined,
-          nextStepType: undefined
-        },
-        {
-          eventType: 'journey_exited',
-          details: { exitType: 'Disqualified', reason: 'Invalid number' }
-        }
-      );
-      setShowCallDrawer(false);
-      setCallNote('');
-      return;
-    }
-
-    if (callChoice === 'missed' && limits.callsAtLimit && !isAdmin) {
-      setCallError('6 missed calls limit reached over 3 days. Send the last-try WhatsApp or move this lead to Nurture.');
-      return;
-    }
-
-    if (callChoice === 'spoke' && spokeFit === 'Not fit') {
-      logCall(lead.id, 'Not interested', callNote || 'Not a fit for AI-Native PM');
-      setExitDefaultReason('No need');
-      setExitModalMode('Disqualified');
-      setShowCallDrawer(false);
-      setCallNote('');
-      return;
-    }
-
-    if (callChoice === 'spoke' && spokePitched && pitchDecision === 'Won') {
-      logCall(
-        lead.id,
-        'Interested',
-        callNote || 'Pitch accepted — Won & Enrolled',
-        undefined,
-        undefined,
-        {
-          crmStage: 'Converted',
-          paymentStatus: 'Paid',
-          enrollmentStatus: 'Enrolled',
-          pitchedAt: lead.pitchedAt || new Date().toISOString(),
-          exitedAt: new Date().toISOString(),
-          exitReason: 'Won — Paid and enrolled',
-          nextStep: undefined,
-          nextStepAt: undefined,
-          nextStepType: undefined
-        },
-        {
-          eventType: 'journey_exited',
-          details: { exitType: 'Won', reason: 'Paid and enrolled' }
-        }
-      );
-      setShowCallDrawer(false);
-      setCallNote('');
-      return;
-    }
-
-    if (
-      callChoice === 'spoke' &&
-      spokePitched &&
-      ['Demo', 'Live session', 'Maaz'].includes(pitchDecision) &&
-      limits.followupsAtLimit &&
-      !isAdmin
-    ) {
-      setCallError('Max 3 follow-ups reached. Move to Stage 5 ("Close the file") to send final choice or exit to Nurture.');
-      return;
-    }
-
-    // Active lead calls MUST have next step + date/time
-    if (!callNextStep.trim() || !callNextAt) {
-      setCallError('Please pick a next step and when to follow up.');
-      return;
-    }
-
-    const dueFormatted = callNextAt.replace('T', ' ');
-    let nextStage: Stage = lead.crmStage;
-    const extraUpdates: Partial<Lead> = {
-      nextStep: callNextStep.trim(),
-      nextStepType: callNextStepType,
-      nextStepAt: dueFormatted
-    };
-
-    let timelineEventType: 'journey_status_changed' | 'bant_captured' | 'journey_exited' = 'journey_status_changed';
-    let timelineDetails: Record<string, any> = {
-      toStage: nextStage,
-      nextStep: callNextStep.trim(),
-      nextStepAt: dueFormatted
-    };
-
-    if (callChoice === 'missed') {
-      nextStage = 'Contacting';
-      extraUpdates.crmStage = 'Contacting';
-      timelineDetails.toStage = nextStage;
-      setMissedCallWaPrompt(true);
-    } else if (callChoice === 'spoke' && !spokePitched) {
-      extraUpdates.connectedAt = lead.connectedAt || new Date().toISOString();
-      extraUpdates.bantNeed = bantNeed;
-      extraUpdates.bantBudget = bantBudget;
-      extraUpdates.bantAuthority = bantAuthority;
-      extraUpdates.bantTimeline = bantTimeline;
-      extraUpdates.bantResult = spokeFit;
-
-      if (spokeFit === 'Builder handover') {
-        nextStage = 'Nurture';
-        extraUpdates.crmStage = 'Nurture';
-        extraUpdates.exitReason = 'Wrong programme';
-        extraUpdates.exitNote = 'Wants AI but not PM — handed over to AI Builder script';
-        extraUpdates.exitedAt = new Date().toISOString();
-        extraUpdates.nextStep = undefined;
-        extraUpdates.nextStepAt = undefined;
-        extraUpdates.nextStepType = undefined;
-        timelineEventType = 'journey_exited';
-        timelineDetails = { exitType: 'Nurture', reason: 'Wrong programme', handover: 'AI Builder' };
-      } else {
-        nextStage = 'Qualified';
-        extraUpdates.crmStage = 'Qualified';
-        timelineEventType = 'bant_captured';
-        timelineDetails = {
-          toStage: nextStage,
-          bantNeed,
-          bantBudget,
-          bantAuthority,
-          bantTimeline,
-          bantResult: spokeFit,
-          nextStep: callNextStep.trim(),
-          nextStepAt: dueFormatted
-        };
-      }
-    } else if (callChoice === 'spoke' && spokePitched) {
-      extraUpdates.connectedAt = lead.connectedAt || new Date().toISOString();
-      extraUpdates.pitchedAt = lead.pitchedAt || new Date().toISOString();
-      extraUpdates.bantNeed = bantNeed;
-      extraUpdates.bantBudget = bantBudget;
-      extraUpdates.bantAuthority = bantAuthority;
-      extraUpdates.bantTimeline = bantTimeline;
-      extraUpdates.bantResult = spokeFit;
-
-      if (pitchDecision === 'Pitched') {
-        nextStage = 'Pitched';
-        extraUpdates.crmStage = 'Pitched';
-      } else {
-        const nextFollowNum = Math.min(3, (lead.journeyFollowupCount ?? 0) + 1);
-        nextStage = journeyStatusToCanonicalStage('Follow-up', nextFollowNum);
-        extraUpdates.crmStage = nextStage;
-        extraUpdates.journeyFollowupCount = nextFollowNum;
-      }
-      timelineDetails = {
-        toStage: nextStage,
-        pitchDecision,
-        nextStep: callNextStep.trim(),
-        nextStepAt: dueFormatted
-      };
-    }
-
-    logCall(
-      lead.id,
-      callChoice === 'missed' ? 'No answer' : 'Connected',
-      callNote,
-      extraUpdates.exitedAt
-        ? undefined
-        : {
-            action: callNextStepType,
-            dueDateTime: dueFormatted,
-            notes: callNextStep.trim()
-          },
-      undefined,
-      extraUpdates,
-      {
-        eventType: timelineEventType,
-        details: timelineDetails
-      }
-    );
-
-    setShowCallDrawer(false);
-    setCallNote('');
   };
 
   const getActiveWaText = () => {
@@ -631,6 +438,43 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
         </span>
       </div>
 
+      {!exited && (
+        <div className="p-2.5 rounded-[6px] border border-[#C7D0FA] bg-[#EEF0FD]/60 text-[11px] text-[#1F1F1D]">
+          <div className="font-semibold text-[#1E3FA8]">
+            Now: {JOURNEY_STAGES[currentStepNum - 1].label}
+          </div>
+          <ul className="list-disc pl-4 mt-1 space-y-0.5">
+            {STAGE_GUIDANCE[currentStepNum].map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+            {currentStepNum === 1 && <li>If they pick up, qualify and pitch on the same call.</li>}
+          </ul>
+          {currentStepNum <= 2 && (
+            <details className="mt-1">
+              <summary className="cursor-pointer text-[#3B4BDB] font-medium">What to ask and how to pitch</summary>
+              <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                {(currentStepNum === 1 ? [...STAGE_GUIDANCE[2], ...STAGE_GUIDANCE[3]] : STAGE_GUIDANCE[3]).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+
+      <dl className="grid grid-cols-3 gap-1.5 text-center">
+        {[
+          { label: 'Times connected', value: String(connection.count) },
+          { label: 'Last connected', value: formatWhen(connection.lastAt) },
+          { label: 'Next follow-up', value: formatWhen(realNextStep.at) }
+        ].map((stat) => (
+          <div key={stat.label} className="rounded-[6px] border border-[#E6E6E3] bg-[#FAFAF9] py-1.5 px-1">
+            <dt className="text-[10px] text-[#6B6B66]">{stat.label}</dt>
+            <dd className="font-semibold text-[#1F1F1D] tabular-nums">{stat.value}</dd>
+          </div>
+        ))}
+      </dl>
+
       {/* Stuck Warning Banner (only if stuck) */}
       {stuckInfo.stuck && (
         <div className="p-2 bg-[#FEF3F2] border border-[#FECDCA] rounded-[6px] flex items-center gap-2 text-[#B42318] font-medium text-[11px]">
@@ -697,7 +541,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
               className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-[#E6E6E3] text-[11px] font-medium text-[#1F1F1D] hover:bg-[#FAFAF9] shrink-0 cursor-pointer"
             >
               <Pencil className="w-3 h-3" />
-              {editingNextStep ? 'Cancel' : realNextStep.isMissing ? 'Set' : 'Change'}
+              {editingNextStep ? 'Cancel' : realNextStep.isMissing ? 'Set follow-up' : 'Change follow-up'}
             </button>
           </div>
 
@@ -777,33 +621,73 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
 
       {/* 4. Primary Actions (2 Big Buttons) + Secondary Exit Row */}
       <div className="space-y-2 pt-0.5">
-        <div className="grid grid-cols-2 gap-2">
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setShowCallDrawer((v) => !v);
+        <div className="grid grid-cols-3 gap-1.5">
+          {CALL_CHOICES.map((opt) => {
+            const active = callOutcome ?? lastOutcome ?? '';
+            const isSelected =
+              opt.id === 'spoke'
+                ? callOutcome === '' || isConnectedOutcome(active)
+                : opt.id === 'missed'
+                ? isMissedOutcome(active)
+                : active === 'Invalid number';
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => {
+                  setCallOutcome(opt.preset);
+                  setShowWaDrawer(false);
+                  setShowDiscountDrawer(false);
+                }}
+                className={`h-8 px-2 rounded-[6px] border text-[11px] font-semibold cursor-pointer transition-colors ${
+                  isSelected ? opt.activeCls : 'bg-[#FAFAF9] text-[#1F1F1D] border-[#E6E6E3] hover:bg-[#F3F4F6]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+        <label className="flex items-center gap-2">
+          <span className="text-[11px] font-semibold text-[#1F1F1D] shrink-0">Call outcome</span>
+          <select
+            value={callOutcome ?? ''}
+            onChange={(e) => {
+              setCallOutcome(e.target.value as CallOutcomeValue | '');
               setShowWaDrawer(false);
               setShowDiscountDrawer(false);
             }}
-            className="h-8 text-xs justify-center"
+            className="flex-1 h-8 px-2 bg-white border border-[#E6E6E3] rounded-[6px] text-xs text-[#1F1F1D] outline-none"
           >
-            <PhoneCall className="w-3.5 h-3.5 mr-1.5" />
-            Log Call
-          </Button>
+            <option value="">
+              {lastOutcome ? `Last: ${CALL_OUTCOMES.find((o) => o.value === lastOutcome)?.label ?? lastOutcome}` : 'Choose what happened…'}
+            </option>
+            {CALL_OUTCOMES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={openSmartWhatsapp}
-            className="h-8 text-xs justify-center"
-          >
-            <MessageSquare className="w-3.5 h-3.5 mr-1.5 text-[#0A6F3D]" />
-            WhatsApp
-          </Button>
-        </div>
+        {callOutcome !== null && (
+          <CallLogForm
+            key={lead.id}
+            lead={lead}
+            outcome={callOutcome}
+            onClose={() => setCallOutcome(null)}
+            onSaved={(saved) => {
+              setCallOutcome(null);
+              setMissedCallWaPrompt(isMissedOutcome(saved));
+            }}
+          />
+        )}
+
+        <Button type="button" variant="secondary" size="sm" onClick={openSmartWhatsapp} className="w-full h-8 text-xs justify-center">
+          <MessageSquare className="w-3.5 h-3.5 mr-1.5 text-[#0A6F3D]" />
+          WhatsApp
+        </Button>
 
         {!exited && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -863,7 +747,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
                 size="sm"
                 onClick={() => {
                   setShowDiscountDrawer((v) => !v);
-                  setShowCallDrawer(false);
+                  setCallOutcome(null);
                   setShowWaDrawer(false);
                 }}
                 className="h-7 text-[11px]"
@@ -875,6 +759,8 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
           </div>
         )}
       </div>
+
+      {callOutcome === null && isConnectedOutcome(lastOutcome || '') && <AfterCallMessages lead={lead} />}
 
       {/* Missed Call -> Suggest No-Answer WhatsApp Prompt */}
       {missedCallWaPrompt && (
@@ -896,289 +782,6 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
             Send WhatsApp
           </Button>
         </div>
-      )}
-
-      {/* Simple Guided Call Drawer */}
-      {showCallDrawer && (
-        <form
-          onSubmit={handleGuidedCallSubmit}
-          className="p-3 bg-[#F7F7F5] border border-[#E6E6E3] rounded-[6px] space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-[#1F1F1D]">How did the call go?</span>
-            {limits.callsAtLimit && (
-              <span className="text-[10px] font-semibold text-[#B42318] flex items-center gap-1">
-                <ShieldAlert className="w-3 h-3" />
-                6 calls reached — consider Nurture
-              </span>
-            )}
-          </div>
-
-          {callError && (
-            <div className="p-2 bg-[#FEE4E2] border border-[#FECDCA] rounded text-[#B42318] text-[11px]">
-              {callError}
-            </div>
-          )}
-
-          {/* 3 Big Visual Choices */}
-          <div className="grid grid-cols-3 gap-1.5">
-            {[
-              { id: 'missed' as const, label: 'No Answer / Busy' },
-              { id: 'spoke' as const, label: 'Spoke to Lead' },
-              { id: 'invalid' as const, label: 'Wrong Number' }
-            ].map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => handleSelectCallChoice(opt.id)}
-                className={`py-2 px-2 rounded-[6px] text-[11px] font-medium border text-center cursor-pointer transition-colors ${
-                  callChoice === opt.id
-                    ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB] font-semibold'
-                    : 'bg-white border-[#E6E6E3] text-[#1F1F1D] hover:bg-[#FAFAF9]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {/* If Spoke to Lead */}
-          {callChoice === 'spoke' && (
-            <div className="space-y-2.5">
-              {/* Question 1: Fit Check */}
-              <div className="p-2.5 bg-white border border-[#E6E6E3] rounded space-y-2">
-                <div className="font-semibold text-[11px] text-[#1F1F1D]">1. Are they a good fit?</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {([
-                    { id: 'Fit', label: 'Good Fit' },
-                    { id: 'Not fit', label: 'Not a Fit' },
-                    { id: 'Builder handover', label: 'AI Builder' }
-                  ] as const).map((r) => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => setSpokeFit(r.id)}
-                      className={`py-1.5 px-2 rounded text-[11px] border cursor-pointer ${
-                        spokeFit === r.id
-                          ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB] font-semibold'
-                          : 'bg-[#FAFAF9] border-[#E6E6E3] text-[#6B6B66]'
-                      }`}
-                    >
-                      {r.label}
-                    </button>
-                  ))}
-                </div>
-
-                {spokeFit === 'Builder handover' && lead.phone && (
-                  <a
-                    href={`https://wa.me/${lead.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                      getAiPmFallbackToBuilderWhatsApp(lead.fullName)
-                    )}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => logJourneyWhatsapp(lead.id, 'builder_handover')}
-                    className="inline-flex items-center gap-1 text-[11px] text-[#0A6F3D] font-semibold hover:underline"
-                  >
-                    Send AI Builder WhatsApp →
-                  </a>
-                )}
-
-                {spokeFit === 'Fit' && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowBantDetails((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[#3B4BDB] font-medium hover:underline cursor-pointer"
-                    >
-                      {showBantDetails ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                      {showBantDetails ? 'Hide BANT details' : 'Add BANT notes (Goal, Budget, Timeline)'}
-                    </button>
-                    {showBantDetails && (
-                      <div className="grid grid-cols-2 gap-1.5 mt-2">
-                        <input
-                          type="text"
-                          placeholder="Goal / Need"
-                          value={bantNeed}
-                          onChange={(e) => setBantNeed(e.target.value)}
-                          className="h-7 px-2 border border-[#E6E6E3] rounded text-[11px]"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Budget (₹68,999)"
-                          value={bantBudget}
-                          onChange={(e) => setBantBudget(e.target.value)}
-                          className="h-7 px-2 border border-[#E6E6E3] rounded text-[11px]"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Decision maker"
-                          value={bantAuthority}
-                          onChange={(e) => setBantAuthority(e.target.value)}
-                          className="h-7 px-2 border border-[#E6E6E3] rounded text-[11px]"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Joining timeline"
-                          value={bantTimeline}
-                          onChange={(e) => setBantTimeline(e.target.value)}
-                          className="h-7 px-2 border border-[#E6E6E3] rounded text-[11px]"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Question 2: Did you pitch? */}
-              {spokeFit === 'Fit' && (
-                <div className="p-2.5 bg-white border border-[#E6E6E3] rounded space-y-2">
-                  <div className="font-semibold text-[11px] text-[#1F1F1D]">
-                    2. Did you pitch the ₹68,999 program?
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSpokePitched(false);
-                        setCallNextStepType('Call');
-                        setCallNextStep('Follow-up call');
-                      }}
-                      className={`py-1.5 px-2 rounded text-[11px] border cursor-pointer ${
-                        !spokePitched
-                          ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB] font-semibold'
-                          : 'bg-[#FAFAF9] border-[#E6E6E3] text-[#6B6B66]'
-                      }`}
-                    >
-                      Not yet (Qualify only)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSpokePitched(true);
-                        setPitchDecision('Demo');
-                        setCallNextStepType('Demo callback');
-                        setCallNextStep('24h callback after recorded demo');
-                        applyTimePreset('tomorrow11');
-                      }}
-                      className={`py-1.5 px-2 rounded text-[11px] border cursor-pointer ${
-                        spokePitched
-                          ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB] font-semibold'
-                          : 'bg-[#FAFAF9] border-[#E6E6E3] text-[#6B6B66]'
-                      }`}
-                    >
-                      Yes, pitched offer
-                    </button>
-                  </div>
-
-                  {spokePitched && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      {[
-                        { id: 'Won', label: 'Enrolled (Won!)' },
-                        { id: 'Pitched', label: 'Heard offer — 24h callback' },
-                        { id: 'Demo', label: 'Recorded demo + 24h call' },
-                        { id: 'Live session', label: 'Join next live session' },
-                        { id: 'Maaz', label: '15-min call with Maaz' }
-                      ].map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            setPitchDecision(opt.id as any);
-                            if (opt.id === 'Pitched') {
-                              setCallNextStepType('Call');
-                              setCallNextStep('Follow up on pitched offer');
-                              applyTimePreset('tomorrow11');
-                            } else if (opt.id === 'Demo') {
-                              setCallNextStepType('Demo callback');
-                              setCallNextStep('24h callback after recorded demo');
-                              applyTimePreset('tomorrow11');
-                            } else if (opt.id === 'Live session') {
-                              setCallNextStepType('Live session');
-                              setCallNextStep('Check-in after live session');
-                              applyTimePreset('2days');
-                            } else if (opt.id === 'Maaz') {
-                              setCallNextStepType('Call with Maaz');
-                              setCallNextStep('15-min call with Maaz');
-                              applyTimePreset('tomorrow11');
-                            }
-                          }}
-                          className={`p-1.5 rounded text-[11px] border text-left cursor-pointer ${
-                            pitchDecision === opt.id
-                              ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB] font-semibold'
-                              : 'bg-[#FAFAF9] border-[#E6E6E3] text-[#6B6B66]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <input
-            type="text"
-            placeholder="Quick note (optional)..."
-            value={callNote}
-            onChange={(e) => setCallNote(e.target.value)}
-            className="w-full h-8 px-2.5 bg-white border border-[#E6E6E3] rounded text-xs outline-none"
-          />
-
-          {/* Next Step & 1-Click Time Presets */}
-          {callChoice !== 'invalid' &&
-            !(callChoice === 'spoke' && spokeFit !== 'Fit') &&
-            !(callChoice === 'spoke' && spokePitched && pitchDecision === 'Won') && (
-              <div className="space-y-1.5 p-2.5 bg-white border border-[#E6E6E3] rounded">
-                <div className="text-[11px] font-semibold text-[#1F1F1D]">When should we follow up?</div>
-                <div className="flex flex-wrap gap-1">
-                  {QUICK_TIME_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => applyTimePreset(p.id)}
-                      className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
-                        activeTimePreset === p.id
-                          ? 'bg-[#EEF0FD] border-[#3B4BDB] text-[#3B4BDB]'
-                          : 'bg-[#FAFAF9] border-[#E6E6E3] text-[#1F1F1D]'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <input
-                    type="text"
-                    required
-                    value={callNextStep}
-                    onChange={(e) => setCallNextStep(e.target.value)}
-                    className="h-7 px-2 bg-[#FAFAF9] border border-[#E6E6E3] rounded text-[11px]"
-                  />
-                  <input
-                    type="datetime-local"
-                    required
-                    value={callNextAt}
-                    onChange={(e) => {
-                      setActiveTimePreset('custom');
-                      setCallNextAt(e.target.value);
-                    }}
-                    className="h-7 px-2 bg-[#FAFAF9] border border-[#E6E6E3] rounded text-[11px]"
-                  />
-                </div>
-              </div>
-            )}
-
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setShowCallDrawer(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm">
-              Save Call
-            </Button>
-          </div>
-        </form>
       )}
 
       {/* WhatsApp & Close-the-File Drawer */}
