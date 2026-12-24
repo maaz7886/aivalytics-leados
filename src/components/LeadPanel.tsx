@@ -7,6 +7,7 @@ import { StageChip } from './ui/StageChip';
 import { TempTag } from './ui/TempTag';
 import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
+import { OfferCardModal } from './OfferCardModal';
 import { LeadJourneySection } from './LeadJourneySection';
 import { LeadWhatsAppSection } from './LeadWhatsAppSection';
 import {
@@ -18,7 +19,8 @@ import {
   CreditCard,
   Check,
   Video,
-  Sparkles
+  Sparkles,
+  Image as ImageIcon
 } from 'lucide-react';
 import { formatPhoneNumber, formatRelativeTime } from '../utils/tableFormatters';
 import { evaluateScoringRules } from '../services/leadIngestionService';
@@ -100,6 +102,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
 
   // Inline Editing Fields
   const [editingField, setEditingField] = useState<string | null>(null);
+  const [offerCardFor, setOfferCardFor] = useState<string | null>(null);
   const [fieldPhone, setFieldPhone] = useState('');
   const [fieldEmail, setFieldEmail] = useState('');
 
@@ -350,6 +353,18 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
             <span>Payment</span>
           </button>
         </div>
+
+        {!(lead.programName || '').toLowerCase().match(/builder|workshop/) && (
+          <button
+            type="button"
+            onClick={() => setOfferCardFor(lead.id)}
+            className="w-full h-9 flex items-center justify-center gap-1.5 border border-[#1F6B47] text-[#1F6B47] hover:bg-[#EAF7F0] text-xs font-semibold rounded-[6px]"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>Offer card</span>
+          </button>
+        )}
+        {offerCardFor === lead.id && <OfferCardModal lead={lead} onClose={() => setOfferCardFor(null)} />}
 
         {/* 4. DETAILS (mobile number, email, created date and contact counts) */}
         <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5">

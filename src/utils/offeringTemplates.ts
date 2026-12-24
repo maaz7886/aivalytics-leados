@@ -393,6 +393,21 @@ In the simulation, you'll step into the role of a Project Manager, interact with
 Throughout the program, you'll work on 10 hands-on projects and build your own professional portfolio.
 Access the LMS: 
 Explore the platform and experience how we make AI-Native Project Management practical and industry-relevant.`
+    },
+    {
+      id: 'after_call_simulation',
+      title: 'A taste of the simulation',
+      text: `Hi ${firstName}, here is a taste of the simulation. You are the Project Manager.
+
+CEO: "Our sales team spends too long finding the right customers. Fix it."
+Sales Lead: "We don't need another dashboard. We need better leads."
+
+What do you do first?
+1. Start building
+2. Talk to the sales team
+3. Write the plan
+
+Reply 1, 2 or 3 and tell me why.`
     }
   ];
 }
