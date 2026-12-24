@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import crypto from 'node:crypto';
+import whatsappWebhookHandler from '../api/whatsapp-webhook.js';
 import { PGlite } from '@electric-sql/pglite';
 import sheetLeadsHandler, { exportWhatsAppLeadsForSheet } from '../api/integrations/sheet-leads.js';
 import { runWhatsAppTick } from '../api/_lib/whatsappTickService.js';
 import { sendPendingFormTemplates } from '../api/_lib/whatsappFormTemplateService.js';
 import { processWhatsAppWebhookPayload } from '../api/_lib/whatsappWebhookService.js';
-import { istDateMinuteToUtcMs } from '../api/_lib/whatsappBookingService.js';
+import { generateFreeSlots, istDateMinuteToUtcMs } from '../api/_lib/whatsappBookingService.js';
 import { handleWhatsAppSendAction } from '../api/whatsapp-send.js';
 
 function makeMockSheet(name, id, initialRows = [], maxRows = 1000) {
@@ -1011,4 +1013,150 @@ test("Fix 6: a 'Stop promotions' button tap opts out; a sentence with 'stop' doe
   await webhook(sb, '919800009602', { id: 'w.s1', type: 'text', text: { body: sentence } }, meta.sendOpts, T0);
   await webhook(sb, '919800009602', button('w.s2', sentence), meta.sendOpts, T0 + 60_000);
   assert.equal(await optedOut('+919800009602'), false);
+});
+
+// ---- Phase 6: gaps in the final test list -------------------------------
+
+const textMsg = (id, body) => ({ id, type: 'text', text: { body } });
+const tapMsg = (id, buttonId) => ({ id, type: 'interactive', interactive: { type: 'button_reply', button_reply: { id: buttonId, title: buttonId } } });
+const listMsg = (id, rowId) => ({ id, type: 'interactive', interactive: { type: 'list_reply', list_reply: { id: rowId, title: rowId } } });
+const rows = async (db, sql, params) => (await db.query(sql, params)).rows;
+
+test('Phase 6: the webhook accepts a correct signature and refuses a changed body', async () => {
+  const prev = [process.env.WHATSAPP_APP_SECRET, process.env.META_APP_SECRET];
+  const post = async (body, signature) => {
+    const res = { code: 0, status(c) { this.code = c; return this; }, json() { return this; }, send() { return this; }, setHeader() {} };
+    await whatsappWebhookHandler({ method: 'POST', headers: { 'x-hub-signature-256': signature }, body }, res);
+    return res.code;
+  };
+  const sign = (body, secret) => `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
+  try {
+    const body = Buffer.from(JSON.stringify({ object: 'made-up-object' }));
+    process.env.WHATSAPP_APP_SECRET = 'made-up-wa-secret';
+    delete process.env.META_APP_SECRET;
+    assert.equal(await post(body, sign(body, 'made-up-wa-secret')), 200);
+    assert.equal(await post(Buffer.from(body.toString() + ' '), sign(body, 'made-up-wa-secret')), 401);
+    assert.equal(await post(body, sign(body, 'some-other-secret')), 401);
+    delete process.env.WHATSAPP_APP_SECRET;
+    process.env.META_APP_SECRET = 'made-up-meta-secret';
+    assert.equal(await post(body, sign(body, 'made-up-meta-secret')), 200);
+  } finally {
+    [['WHATSAPP_APP_SECRET', prev[0]], ['META_APP_SECRET', prev[1]]].forEach(([k, v]) => {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    });
+  }
+});
+
+test('Phase 6: all nine answer combinations go to the right next step', async () => {
+  const { db, sb } = await setupPhase5Db();
+  await db.exec(`UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = false`);
+  const meta = fakeMeta();
+  let n = 0;
+  for (const [when, whenLabel] of [['this_month', 'This month'], ['1_3_months', 'In 1–3 months'], ['just_exploring', 'Just exploring']]) {
+    for (const [pay, payLabel] of [['full', 'Pay in full'], ['installments', 'Pay in installments'], ['not_budget', 'Not in my budget']]) {
+      n += 1;
+      const from = `91980000920${n}`;
+      await webhook(sb, from, textMsg(`m${n}.a`, 'Hi'), meta.sendOpts, T0);
+      await webhook(sb, from, tapMsg(`m${n}.b`, `step1:${when}`), meta.sendOpts, T0 + 20_000);
+      await webhook(sb, from, tapMsg(`m${n}.c`, `step2:${pay}`), meta.sendOpts, T0 + 40_000);
+      const ready = when !== 'just_exploring' && pay !== 'not_budget';
+      const [conv] = await rows(db, `SELECT step, answers, lead_id FROM public.whatsapp_conversations WHERE phone = $1`, [`+${from}`]);
+      assert.equal(conv.step, ready ? 'step3a' : 'step3b', `${whenLabel} + ${payLabel}`);
+      assert.equal(meta.sent.at(-1).interactive.type, ready ? 'list' : 'button');
+      const [lead] = await rows(db, `SELECT bant_timeline, bant_budget, crm_stage FROM public.leads WHERE id = $1`, [conv.lead_id]);
+      assert.deepEqual(lead, { bant_timeline: whenLabel, bant_budget: payLabel, crm_stage: 'New Lead' });
+    }
+  }
+});
+
+test('Phase 6: the last call slot of the day is 9:30 PM IST', async () => {
+  const { sb } = await setupPhase5Db();
+  const settings = (await sb.from('whatsapp_settings').select('*').eq('id', 'default').single()).data;
+  const slots = await generateFreeSlots(sb, settings, T0);
+  const day = slots.filter((s) => s.dateKey === '2026-01-16');
+  assert.equal(day[0].timeLabel, '10:00 AM');
+  assert.equal(day.at(-1).timeLabel, '9:30 PM');
+  assert.equal(day.length, 24);
+});
+
+test('Phase 6: main switch off saves messages and sends nothing, including from the tick', async () => {
+  const { db, sb } = await setupPhase5Db();
+  const meta = fakeMeta();
+  await db.exec(`UPDATE public.whatsapp_settings SET form_template_enabled = true`);
+  await webhook(sb, '919800009301', textMsg('off.1', 'Hi'), meta.sendOpts, T0);
+  await webhook(sb, '919800009302', textMsg('off.2', 'STOP'), meta.sendOpts, T0);
+  await db.exec(`UPDATE public.whatsapp_conversations SET step = 'step1', last_auto_message_at = '${new Date(T0).toISOString()}' WHERE phone = '+919800009301'`);
+  await runWhatsAppTick(sb, { nowMs: T0 + 5 * 3600_000, sendOpts: meta.sendOpts });
+  assert.equal(meta.sent.length, 0);
+  assert.equal((await rows(db, `SELECT id FROM public.whatsapp_messages WHERE direction = 'inbound'`)).length, 2);
+});
+
+test('Phase 6: test mode sends nothing at all to a number that is not listed', async () => {
+  const { db, sb } = await setupPhase5Db();
+  const meta = fakeMeta();
+  await db.exec(`UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = true, test_numbers = ARRAY['+919800009999']`);
+  await webhook(sb, '919800009401', textMsg('tm.1', 'Hi'), meta.sendOpts, T0);
+  await webhook(sb, '919800009402', textMsg('tm.2', 'STOP'), meta.sendOpts, T0);
+  await db.exec(`UPDATE public.whatsapp_conversations SET step = 'step1', automation_status = 'active', last_auto_message_at = '${new Date(T0).toISOString()}' WHERE phone = '+919800009401'`);
+  await runWhatsAppTick(sb, { nowMs: T0 + 5 * 3600_000, sendOpts: meta.sendOpts });
+  assert.equal(meta.sent.length, 0);
+});
+
+test('Phase 6: a signed-out visitor cannot read any WhatsApp table', async () => {
+  const { db } = await setupPhase5Db();
+  for (const table of ['whatsapp_conversations', 'whatsapp_messages', 'whatsapp_settings', 'whatsapp_exclusions', 'whatsapp_events', 'call_bookings']) {
+    await db.exec('BEGIN; SET LOCAL ROLE anon;');
+    await assert.rejects(() => db.query(`SELECT * FROM public.${table}`), /permission denied/, table);
+    await db.exec('ROLLBACK;');
+  }
+});
+
+// Chat, lead card data, next step and sheet row after a completed booking
+async function assertBooked({ db, sb }, phone, outbound) {
+  const [conv] = await rows(db, `SELECT * FROM public.whatsapp_conversations WHERE phone = $1`, [phone]);
+  assert.equal(conv.step, 'booked');
+  assert.equal(conv.automation_status, 'completed');
+  const chat = await rows(db, `SELECT direction, sender_kind, delivery_status, lead_id FROM public.whatsapp_messages WHERE conversation_id = $1`, [conv.id]);
+  const sent = chat.filter((m) => m.direction === 'outbound');
+  assert.equal(sent.length, outbound);
+  assert.ok(sent.every((m) => m.sender_kind === 'automation' && m.delivery_status === 'sent' && m.lead_id === conv.lead_id));
+  const [booking] = await rows(db, `SELECT * FROM public.call_bookings WHERE conversation_id = $1`, [conv.id]);
+  assert.equal(booking.status, 'booked');
+  assert.equal(booking.lead_id, conv.lead_id);
+  const [lead] = await rows(db, `SELECT * FROM public.leads WHERE id = $1`, [conv.lead_id]);
+  assert.equal(lead.next_step_type, 'Call with Maaz');
+  assert.equal(lead.next_step_at.getTime(), booking.slot_start.getTime());
+  assert.equal(lead.journey_whatsapp_count || 0, 0);
+  assert.equal(lead.crm_stage, 'New Lead');
+  const row = (await exportWhatsAppLeadsForSheet(sb)).rows.find((r) => r.leadId === lead.id);
+  assert.equal(row.phone, phone);
+  assert.equal(row.startTime, 'This month');
+  assert.equal(row.paymentChoice, 'Pay in full');
+  assert.equal(row.status, 'booked');
+  assert.match(row.callSlotIst, /IST$/);
+}
+
+test('Phase 6 full run: "Hi" to a booked call', async () => {
+  const ctx = await setupPhase5Db();
+  await ctx.db.exec(`UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = false`);
+  const meta = fakeMeta();
+  const say = (m, at) => webhook(ctx.sb, '919800009501', m, meta.sendOpts, T0 + at);
+  await say(textMsg('r.1', 'Hi'), 0);
+  await say(tapMsg('r.2', 'step1:this_month'), 20_000);
+  await say(tapMsg('r.3', 'step2:full'), 40_000);
+  await say(listMsg('r.4', meta.sent.at(-1).interactive.action.sections[0].rows[0].id), 60_000);
+  assert.equal(bookedTexts(meta.sent).length, 1);
+  await assertBooked(ctx, '+919800009501', 4);
+});
+
+test('Phase 6 full run: silent form lead, template, button tap, booked call', async () => {
+  const f = await setupFormDb();
+  await f.addLead('l-run', '+919800009601');
+  assert.equal((await f.run()).sent, 1);
+  assert.equal(f.sent[0].type, 'template');
+  await f.tap('919800009601', { payload: 'step1:this_month', text: 'This month' }, 'r2.1');
+  await webhook(f.sb, '919800009601', tapMsg('r2.2', 'step2:full'), f.sendOpts, f.nowMs + 60_000);
+  await webhook(f.sb, '919800009601', listMsg('r2.3', f.sent.at(-1).interactive.action.sections[0].rows[0].id), f.sendOpts, f.nowMs + 90_000);
+  assert.equal(bookedTexts(f.sent).length, 1);
+  await assertBooked(f, '+919800009601', 4);
 });
