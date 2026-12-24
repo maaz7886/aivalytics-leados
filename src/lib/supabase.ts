@@ -833,3 +833,54 @@ export async function fetchSyncLogsFromDb() {
 }
 
 
+
+// Sent ticks are timeline rows, so they need no extra column. Unlike the other
+// timeline writes, failures are reported so the tick can be undone on screen.
+export async function fetchSentMarkRows(leadId: string) {
+  const { data, error } = await supabase
+    .from('lead_timeline')
+    .select('details, performed_by_name, created_at')
+    .eq('lead_id', leadId)
+    .eq('event_type', 'sent_checkbox')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+// Every lead's ticks, read in pages so none are cut off at the 1,000 row limit.
+export async function fetchAllSentMarkRows() {
+  const rows: Array<Record<string, any>> = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('lead_timeline')
+      .select('lead_id, details, performed_by_name, created_at')
+      .eq('event_type', 'sent_checkbox')
+      .order('created_at', { ascending: false })
+      .range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) return rows;
+  }
+}
+
+export const SENT_MARK_EVENT = 'leados:sent-mark';
+
+export async function saveSentMark(
+  leadId: string,
+  key: string,
+  label: string,
+  checked: boolean,
+  performedByName: string
+): Promise<void> {
+  const { error } = await supabase.from('lead_timeline').insert({
+    id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    lead_id: leadId,
+    event_type: 'sent_checkbox',
+    performed_by: 'System',
+    performed_by_name: performedByName,
+    details: { key, checked, title: `${label}: ${checked ? 'ticked' : 'unticked'}` },
+    created_at: new Date().toISOString()
+  });
+  if (error) throw error;
+  window.dispatchEvent(new Event(SENT_MARK_EVENT));
+}

@@ -12,6 +12,7 @@ import {
   formatProgramName
 } from '../../utils/tableFormatters';
 import { getJourneyStatus, getDaysInFunnel, getRealNextStep } from '../../utils/leadJourney';
+import { sentLabels, SENT_ITEMS, type SentMarks } from '../../utils/sentMarks';
 import {
   ChevronDown,
   ChevronRight,
@@ -37,6 +38,7 @@ export const ALL_COLUMNS: ColumnDef[] = [
   { id: 'phone', label: 'Phone', defaultWidth: 140, minWidth: 120, sortable: true },
   { id: 'program', label: 'Program', defaultWidth: 110, minWidth: 90, sortable: true },
   { id: 'stage', label: 'Stage', defaultWidth: 160, minWidth: 130, sortable: true },
+  { id: 'sent', label: 'Journey & sent', defaultWidth: 170, minWidth: 130, sortable: false },
   { id: 'owner', label: 'Owner', defaultWidth: 140, minWidth: 120, sortable: true },
   { id: 'temperature', label: 'Temperature', defaultWidth: 120, minWidth: 100, sortable: true },
   { id: 'nextAction', label: 'Next action', defaultWidth: 180, minWidth: 130, sortable: false },
@@ -81,6 +83,7 @@ interface DataTableProps {
   onClearFilters?: () => void;
   // Roles
   isAdmin?: boolean;
+  sentByLead?: Record<string, SentMarks> | null;
   salespeople?: { id: string; name: string }[];
 }
 
@@ -108,6 +111,7 @@ export const DataTable: React.FC<DataTableProps> = ({
   isFiltered = false,
   onClearFilters,
   isAdmin = false,
+  sentByLead = null,
   salespeople = [],
   customFields = []
 }) => {
@@ -325,6 +329,12 @@ export const DataTable: React.FC<DataTableProps> = ({
                     onMouseDown={(e) => handleResizeStart(e, 'stage', columnWidths['stage'] || 160)}
                     className="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-[#3B4BDB]/40"
                   />
+                </th>
+              )}
+
+              {isAdmin && isColVisible('sent') && (
+                <th style={{ width: columnWidths['sent'] || 170 }} className="px-3 border-r border-[#E6E6E3]">
+                  <span className="truncate">Journey & sent</span>
                 </th>
               )}
 
@@ -643,6 +653,16 @@ export const DataTable: React.FC<DataTableProps> = ({
                                   <option value="Lost">Lost</option>
                                 </select>
                               </div>
+                            </td>
+                          )}
+
+                          {isAdmin && isColVisible('sent') && (
+                            <td
+                              className="px-3 border-r border-[#E6E6E3]/70 whitespace-nowrap"
+                              title={sentByLead ? sentLabels(sentByLead[lead.id]).join(', ') || 'Nothing ticked as sent' : undefined}
+                            >
+                              <span className="text-[#6B6B66]">Day {getDaysInFunnel(lead)} · </span>
+                              {sentByLead ? `${sentLabels(sentByLead[lead.id]).length} of ${SENT_ITEMS.length} sent` : '…'}
                             </td>
                           )}
 
