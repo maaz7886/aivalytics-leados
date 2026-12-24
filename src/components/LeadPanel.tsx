@@ -102,8 +102,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
   const [editingField, setEditingField] = useState<string | null>(null);
   const [fieldPhone, setFieldPhone] = useState('');
   const [fieldEmail, setFieldEmail] = useState('');
-  const [fieldCity, setFieldCity] = useState('');
-  const [fieldProgram, setFieldProgram] = useState('');
 
   // Notes & Remarks state
   const [newNoteText, setNewNoteText] = useState('');
@@ -119,8 +117,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
     if (lead) {
       setFieldPhone(lead.phone || '');
       setFieldEmail(lead.email || '');
-      setFieldCity(lead.city || '');
-      setFieldProgram(lead.programName || 'AI-Native Project Management');
       setQualAnswers(lead.customFields || {});
       setRemarksText(lead.comments || '');
     }
@@ -181,11 +177,9 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
     window.open(waUrl, '_blank');
   };
 
-  const handleSaveInline = (field: 'phone' | 'email' | 'city' | 'program') => {
+  const handleSaveInline = (field: 'phone' | 'email') => {
     if (field === 'phone') updateLead(lead.id, { phone: fieldPhone });
     if (field === 'email') updateLead(lead.id, { email: fieldEmail });
-    if (field === 'city') updateLead(lead.id, { city: fieldCity });
-    if (field === 'program') updateLead(lead.id, { programName: fieldProgram });
     setEditingField(null);
   };
 
@@ -357,6 +351,84 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
           </button>
         </div>
 
+        {/* 4. DETAILS (mobile number, email, created date and contact counts) */}
+        <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5">
+          <div className="font-semibold text-[#1F1F1D] text-[13px] border-b border-[#E6E6E3] pb-1.5">
+            Lead Details
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+            {/* Phone (Inline editable) */}
+            <div>
+              <div className="text-[11px] text-[#6B6B66]">Mobile number</div>
+              {editingField === 'phone' ? (
+                <div className="flex items-center gap-1 mt-0.5">
+                  <input
+                    type="text"
+                    value={fieldPhone}
+                    onChange={(e) => setFieldPhone(e.target.value)}
+                    className="h-6 px-1.5 w-full bg-white border border-[#3B4BDB] rounded text-xs"
+                  />
+                  <button onClick={() => handleSaveInline('phone')} className="text-[#3B4BDB]">
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  onClick={() => setEditingField('phone')}
+                  className="font-medium text-[#1F1F1D] tabular-nums hover:text-[#3B4BDB] cursor-pointer"
+                  title="Click to edit"
+                >
+                  {formatPhoneNumber(lead.phone)}
+                </div>
+              )}
+            </div>
+
+            {/* Email (Inline editable) */}
+            <div>
+              <div className="text-[11px] text-[#6B6B66]">Email address</div>
+              {editingField === 'email' ? (
+                <div className="flex items-center gap-1 mt-0.5">
+                  <input
+                    type="email"
+                    value={fieldEmail}
+                    onChange={(e) => setFieldEmail(e.target.value)}
+                    className="h-6 px-1.5 w-full bg-white border border-[#3B4BDB] rounded text-xs"
+                  />
+                  <button onClick={() => handleSaveInline('email')} className="text-[#3B4BDB]">
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  onClick={() => setEditingField('email')}
+                  className="font-medium text-[#1F1F1D] truncate hover:text-[#3B4BDB] cursor-pointer"
+                  title="Click to edit"
+                >
+                  {lead.email || '—'}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="text-[11px] text-[#6B6B66]">Created on</div>
+              <div className="font-medium text-[#1F1F1D] tabular-nums">
+                {lead.dateCaptured ? new Date(lead.dateCaptured).toLocaleDateString('en-IN') : '—'}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[11px] text-[#6B6B66]">Calls made</div>
+              <div className="font-medium text-[#1F1F1D] tabular-nums">{lead.numberOfCalls || 0}</div>
+            </div>
+
+            <div>
+              <div className="text-[11px] text-[#6B6B66]">WhatsApp touches</div>
+              <div className="font-medium text-[#1F1F1D] tabular-nums">{lead.outreachCadence?.whatsappAttempted || lead.numberOfFollowUps || 0}</div>
+            </div>
+          </div>
+        </div>
+
         {/* 3. LEAD JOURNEY (Single Source of Truth: 10-Day Funnel Progress, Limits, Call Logging & Next Step) */}
         <LeadJourneySection lead={lead} />
 
@@ -514,213 +586,15 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
         {/* 3b. WHATSAPP ACTIVITY (Answers, Booked Call, Recent Messages) */}
         <LeadWhatsAppSection leadId={lead.id} />
 
-        {/* 4. DETAILS (Two-column key-value list with inline edit for Phone, Email, Program, City) */}
-        <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5">
-          <div className="font-semibold text-[#1F1F1D] text-[13px] border-b border-[#E6E6E3] pb-1.5">
-            Lead Details
-          </div>
-
-          <div className="grid grid-cols-2 gap-x-4 gap-y-2">
-            {/* Phone (Inline editable) */}
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Phone</div>
-              {editingField === 'phone' ? (
-                <div className="flex items-center gap-1 mt-0.5">
-                  <input
-                    type="text"
-                    value={fieldPhone}
-                    onChange={(e) => setFieldPhone(e.target.value)}
-                    className="h-6 px-1.5 w-full bg-white border border-[#3B4BDB] rounded text-xs"
-                  />
-                  <button onClick={() => handleSaveInline('phone')} className="text-[#3B4BDB]">
-                    <Check className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  onClick={() => setEditingField('phone')}
-                  className="font-medium text-[#1F1F1D] tabular-nums hover:text-[#3B4BDB] cursor-pointer"
-                  title="Click to edit"
-                >
-                  {formatPhoneNumber(lead.phone)}
-                </div>
-              )}
-            </div>
-
-            {/* Email (Inline editable) */}
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Email</div>
-              {editingField === 'email' ? (
-                <div className="flex items-center gap-1 mt-0.5">
-                  <input
-                    type="email"
-                    value={fieldEmail}
-                    onChange={(e) => setFieldEmail(e.target.value)}
-                    className="h-6 px-1.5 w-full bg-white border border-[#3B4BDB] rounded text-xs"
-                  />
-                  <button onClick={() => handleSaveInline('email')} className="text-[#3B4BDB]">
-                    <Check className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  onClick={() => setEditingField('email')}
-                  className="font-medium text-[#1F1F1D] truncate hover:text-[#3B4BDB] cursor-pointer"
-                  title="Click to edit"
-                >
-                  {lead.email || '—'}
-                </div>
-              )}
-            </div>
-
-            {/* Program (Inline editable) */}
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Program</div>
-              {editingField === 'program' ? (
-                <div className="flex items-center gap-1 mt-0.5">
-                  <select
-                    value={fieldProgram}
-                    onChange={(e) => setFieldProgram(e.target.value)}
-                    className="h-6 px-1 w-full bg-white border border-[#3B4BDB] rounded text-xs"
-                  >
-                    <option value="3-Day AI Builder Workshop">Workshop</option>
-                    <option value="AI-Native Project Management">AI-PM</option>
-                  </select>
-                  <button onClick={() => handleSaveInline('program')} className="text-[#3B4BDB]">
-                    <Check className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  onClick={() => setEditingField('program')}
-                  className="font-medium text-[#1F1F1D] truncate hover:text-[#3B4BDB] cursor-pointer"
-                  title="Click to edit"
-                >
-                  {lead.programName || 'AI-PM'}
-                </div>
-              )}
-            </div>
-
-            {/* City (Inline editable) */}
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">City</div>
-              {editingField === 'city' ? (
-                <div className="flex items-center gap-1 mt-0.5">
-                  <input
-                    type="text"
-                    value={fieldCity}
-                    onChange={(e) => setFieldCity(e.target.value)}
-                    className="h-6 px-1.5 w-full bg-white border border-[#3B4BDB] rounded text-xs"
-                  />
-                  <button onClick={() => handleSaveInline('city')} className="text-[#3B4BDB]">
-                    <Check className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  onClick={() => setEditingField('city')}
-                  className="font-medium text-[#1F1F1D] truncate hover:text-[#3B4BDB] cursor-pointer"
-                  title="Click to edit"
-                >
-                  {lead.city || '—'}
-                </div>
-              )}
-            </div>
-
-            {/* Assigned Salesperson / Owner */}
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Assigned Rep</div>
-              {currentUser?.role === 'Admin' ? (
-                <select
-                  aria-label="Reassign Salesperson"
-                  value={lead.assignedSalesperson || ''}
-                  onChange={(e) => assignLead(lead.id, e.target.value)}
-                  className="mt-0.5 h-6 text-xs bg-white border border-[#E6E6E3] hover:border-[#3B4BDB] rounded px-1.5 font-medium text-[#1F1F1D] cursor-pointer outline-none w-full"
-                >
-                  <option value="">Unassigned</option>
-                  {salespeople.map((rep) => (
-                    <option key={rep.id} value={rep.name}>
-                      {rep.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="font-medium text-[#1F1F1D] truncate mt-0.5">
-                  {lead.assignedSalesperson || 'Unassigned'}
-                </div>
-              )}
-            </div>
-
-            {/* Read-only details */}
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Source</div>
-              <div className="font-medium text-[#1F1F1D] truncate">{lead.source || 'Meta Ads'}</div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Campaign</div>
-              <div className="font-medium text-[#1F1F1D] truncate" title={lead.metaCampaign}>
-                {lead.metaCampaign || '—'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Ad Set</div>
-              <div className="font-medium text-[#1F1F1D] truncate" title={lead.metaAdSet}>
-                {lead.metaAdSet || '—'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Ad</div>
-              <div className="font-medium text-[#1F1F1D] truncate" title={lead.metaAd}>
-                {lead.metaAd || '—'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Created</div>
-              <div className="font-medium text-[#1F1F1D] tabular-nums">
-                {lead.dateCaptured ? new Date(lead.dateCaptured).toLocaleDateString('en-IN') : '—'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Assigned at</div>
-              <div className="font-medium text-[#1F1F1D] tabular-nums">
-                {lead.assignedAt ? formatRelativeTime(lead.assignedAt) : '—'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">First call at</div>
-              <div className="font-medium text-[#1F1F1D] tabular-nums">
-                {lead.firstCallAt ? formatRelativeTime(lead.firstCallAt) : 'Not called yet'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">Calls made</div>
-              <div className="font-medium text-[#1F1F1D] tabular-nums">{lead.numberOfCalls || 0}</div>
-            </div>
-
-            <div>
-              <div className="text-[11px] text-[#6B6B66]">WhatsApp touches</div>
-              <div className="font-medium text-[#1F1F1D] tabular-nums">
-                {lead.outreachCadence?.whatsappAttempted || lead.numberOfFollowUps || 0}
-              </div>
-            </div>
-          </div>
-        </div>
-
         {/* 5A. CALL QUALIFICATION CARD (Question Bank Quick Inputs) */}
-        <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-3 bg-[#FCFCFA]">
-          <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-2">
+        <details className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs bg-[#FCFCFA]">
+          <summary className="cursor-pointer font-semibold text-[#1F1F1D] text-[13px]">
+            Call Qualification ({programScopeFilter})
+          </summary>
+          <div className="flex items-center justify-between border-y border-[#E6E6E3] py-2 my-2">
             <div className="flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-[#3B4BDB]" />
-              <span className="font-semibold text-[#1F1F1D] text-[13px]">
-                Call Qualification ({programScopeFilter})
-              </span>
+              <span className="text-[11px] text-[#6B6B66]">Fill in during the call</span>
             </div>
             {qualSaved ? (
               <span className="text-[11px] font-medium text-[#166534] bg-[#DDF4E4] px-2 py-0.5 rounded flex items-center gap-1">
@@ -812,7 +686,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
               );
             })}
           </div>
-        </div>
+        </details>
 
         {/* 6. TABS (Timeline | Calls | Notes | Payments) */}
         <div className="border border-[#E6E6E3] rounded-[8px] overflow-hidden">

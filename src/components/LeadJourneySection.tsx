@@ -439,10 +439,10 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       </div>
 
       {!exited && (
-        <div className="p-2.5 rounded-[6px] border border-[#C7D0FA] bg-[#EEF0FD]/60 text-[11px] text-[#1F1F1D]">
-          <div className="font-semibold text-[#1E3FA8]">
-            Now: {JOURNEY_STAGES[currentStepNum - 1].label}
-          </div>
+        <details className="p-2.5 rounded-[6px] border border-[#C7D0FA] bg-[#EEF0FD]/60 text-[11px] text-[#1F1F1D]">
+          <summary className="cursor-pointer font-semibold text-[#1E3FA8]">
+            What to say now: {JOURNEY_STAGES[currentStepNum - 1].label}
+          </summary>
           <ul className="list-disc pl-4 mt-1 space-y-0.5">
             {STAGE_GUIDANCE[currentStepNum].map((line) => (
               <li key={line}>{line}</li>
@@ -459,7 +459,7 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
               </ul>
             </details>
           )}
-        </div>
+        </details>
       )}
 
       <dl className="grid grid-cols-3 gap-1.5 text-center">
@@ -476,10 +476,10 @@ export const LeadJourneySection: React.FC<LeadJourneySectionProps> = ({ lead }) 
       </dl>
 
       {/* Stuck Warning Banner (only if stuck) */}
-      {stuckInfo.stuck && (
+      {stuckInfo.reasons.some((r) => !r.startsWith('Missing next step')) && (
         <div className="p-2 bg-[#FEF3F2] border border-[#FECDCA] rounded-[6px] flex items-center gap-2 text-[#B42318] font-medium text-[11px]">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          <span>Needs attention: {stuckInfo.reasons.join(' · ')}</span>
+          <span>Needs attention: {stuckInfo.reasons.filter((r) => !r.startsWith('Missing next step')).join(' · ')}</span>
         </div>
       )}
 
