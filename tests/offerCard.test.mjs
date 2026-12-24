@@ -24,6 +24,13 @@ test('import filler is left off and form codes are readable', () => {
   assert.equal(real.role, 'Project / program management');
 });
 
+test('values the sheet sync fills into blank cells are left off', () => {
+  const sheet = offerCardDetails({ currentRole: 'Professional', city: 'Bengaluru', yearsOfExperience: 3 });
+  assert.deepEqual([sheet.role, sheet.city, sheet.experience], ['', '', '']);
+  const real = offerCardDetails({ city: 'Pune', yearsOfExperience: 5 });
+  assert.deepEqual([real.city, real.experience], ['Pune', '5 years']);
+});
+
 test('only possible seat counts are printed, and a past start date is noticed', () => {
   assert.deepEqual(['15', '45', '-3', '0', '', '2.5'].map(printableSeats), ['15', '', '', '', '', '']);
   assert.equal(startDateHasPassed('9 January 2027', new Date(2026, 11, 25)), false);

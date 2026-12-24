@@ -167,7 +167,9 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose
                   key={f.key}
                   type="text"
                   aria-label={f.placeholder}
-                  placeholder={f.placeholder}
+                  placeholder={
+                    /builder|workshop/i.test(lead.programName || '') ? f.placeholder.replace('68,999', '6,999') : f.placeholder
+                  }
                   value={bant[f.key]}
                   onChange={(e) => setBant((prev) => ({ ...prev, [f.key]: e.target.value }))}
                   className="h-7 px-2 bg-white border border-[#E6E6E3] rounded text-[11px]"

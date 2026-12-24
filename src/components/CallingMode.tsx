@@ -244,6 +244,14 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
     updateLead(currentLead.id, {
       crmStage: 'Lost',
       objection: reason,
+      exitReason: reason,
+      exitNote: notes || '',
+      exitedAt: new Date().toISOString(),
+      nextStep: undefined,
+      nextStepAt: undefined,
+      nextStepType: undefined,
+      nextTask: undefined,
+      nextFollowUp: '',
       comments:
         (currentLead.comments ? `${currentLead.comments}\n` : '') +
         `[Lost Reason: ${reason}] ${notes || ''}`
@@ -517,7 +525,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
           <section ref={logRef} className="rounded-2xl bg-white text-[#1F1F1D] p-4 space-y-3 min-w-0">
             {savedOutcome ? (
               <>
-                <div role="status" className="text-base font-extrabold text-[#17673A]">Call saved. Send the messages, then move on.</div>
+                <div role="status" className="text-base font-extrabold text-[#17673A]">{isAiBuilder ? 'Call saved.' : 'Call saved. Send the messages, then move on.'}</div>
                 <AfterCallMessages lead={currentLead} />
                 <Button type="button" variant="primary" onClick={handleNextLead} className="w-full">Next lead (N)</Button>
               </>

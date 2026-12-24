@@ -38,11 +38,14 @@ export function offerCardDetails(lead: Partial<Lead>): OfferCardDetails {
   const defaultRole = imported || role === 'Professional';
   const defaultGoal =
     goal === 'Transition into AI Role' || (imported && goal === 'increase_my_earning_potential');
+  // The sheet sync writes Bengaluru and 3 years into blank cells. A real one can be typed in the dialog.
+  const city = (lead.city || '').trim();
+  const years = lead.yearsOfExperience;
   return {
     name: (lead.fullName || '').trim(),
     role: defaultRole ? '' : readable(role),
-    experience: lead.yearsOfExperience && !imported ? `${lead.yearsOfExperience} years` : '',
-    city: (lead.city || '').trim(),
+    experience: years && years !== 3 && !imported ? `${years} years` : '',
+    city: city === 'Bengaluru' ? '' : city,
     goal: defaultGoal ? '' : readable(goal)
   };
 }
