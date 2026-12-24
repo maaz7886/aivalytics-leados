@@ -4,8 +4,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import whatsappWebhookHandler from '../api/whatsapp-webhook.js';
-import { processWhatsAppWebhookPayload, retryFailedWhatsAppEvents } from '../api/_lib/whatsappWebhookService.js';
-import { normalizeWhatsAppPhone, sendWhatsAppMessage } from '../api/_lib/whatsappSender.js';
+import { processWhatsAppWebhookPayload, retryFailedWhatsAppEvents, cleanupOldPendingStatuses } from '../api/_lib/whatsappWebhookService.js';
+import { addWhatsAppExclusion, normalizeWhatsAppPhone, sendWhatsAppMessage } from '../api/_lib/whatsappSender.js';
 import { PGlite } from '@electric-sql/pglite';
 
 // Minimal Supabase-compatible query adapter backed by real PGlite PostgreSQL
@@ -267,6 +267,10 @@ async function setupLocalTestDb() {
   const sqlWaFixes = fs.readFileSync('supabase/migrations/20261226_whatsapp_foundation_fixes.sql', 'utf8');
   await db.exec(sqlWaFixes);
   await db.exec(sqlWaFixes); // Run twice to verify idempotency
+
+  const sqlPartA = fs.readFileSync('supabase/migrations/20261227_phase2_part_a_fixes.sql', 'utf8');
+  await db.exec(sqlPartA);
+  await db.exec(sqlPartA); // Run twice to verify idempotency
 
   await db.exec(`
     INSERT INTO public.leados_access_roster (email, role, assigned_salesperson) VALUES
@@ -1288,4 +1292,268 @@ test('Fix 11: sales users can only set unread_count=0 on visible chats; protecte
   `);
   assert.equal(privs.rows[0].anon_exec, false);
   assert.equal(privs.rows[0].auth_exec, false);
+});
+
+
+test('Part A1: foreign numbers (SG/UK/US/NZ) and Indian formats match JS/SQL identically and send exact Meta "to" value', async () => {
+  const { db, sb } = await setupLocalTestDb();
+
+  const storedCases = [
+    ['+65 9123 4567', '+6591234567'],
+    ['00447700900123', '+447700900123'],
+    ['+1 (415) 555-0123', '+14155550123'],
+    ['+64 21 123 4567', '+64211234567'],
+    ['9876543210', '+919876543210'],
+    ['09876543210', '+919876543210'],
+    ['+91 98765 43210', '+919876543210'],
+    ['00919876543210', '+919876543210'],
+    ['91234567', ''],       // Unclear stored 8-digit number -> never guessed
+    ['1234567890', ''],     // Unclear stored 10-digit not starting with 6-9
+    ['447700900123', '']    // Unclear stored 12-digit without + or 00
+  ];
+
+  for (const [input, expected] of storedCases) {
+    assert.equal(normalizeWhatsAppPhone(input), expected, `JS stored ${input}`);
+    const r = await db.query('SELECT public.normalize_whatsapp_phone($1) AS v', [input]);
+    assert.equal(r.rows[0].v || '', expected, `SQL stored ${input}`);
+  }
+
+  // Meta numbers always become +digits (e.g. Singapore 6591234567 -> +6591234567)
+  assert.equal(normalizeWhatsAppPhone('6591234567', { fromMeta: true }), '+6591234567');
+
+  // ingest_leados_lead keeps Singapore +6591234567 separate from Indian 06591234567 / +919876543210
+  await sb.rpc('ingest_leados_lead', {
+    lead_payload: { id: 'l-sg-1', full_name: 'SG Lead', phone: '+65 9123 4567', email: 'sg@example.test' }
+  }).single();
+  await sb.rpc('ingest_leados_lead', {
+    lead_payload: { id: 'l-nz-1', full_name: 'NZ Lead', phone: '+64 21 123 4567', email: 'nz@example.test' }
+  }).single();
+
+  // Incoming Meta webhook from Singapore, UK, US, NZ -> matches/creates lead & sends exact `to` without +91
+  const sentPayloads = [];
+  const captureFetch = async (_url, opts) => {
+    sentPayloads.push(JSON.parse(opts.body));
+    return new Response(JSON.stringify({ messages: [{ id: `wamid.fgn.${sentPayloads.length}` }] }), { status: 200 });
+  };
+
+  await db.exec(`
+    UPDATE public.whatsapp_settings
+    SET test_mode = true,
+        test_numbers = ARRAY['+6591234567', '+447700900123', '+14155550123', '+64211234567']
+    WHERE id = 'default';
+  `);
+
+  for (const [metaNum, expectedPhone] of [
+    ['6591234567', '+6591234567'],
+    ['447700900123', '+447700900123'],
+    ['14155550123', '+14155550123'],
+    ['64211234567', '+64211234567']
+  ]) {
+    await processWhatsAppWebhookPayload(sb, {
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: 'WABA_1',
+        changes: [{
+          field: 'messages',
+          value: {
+            metadata: { phone_number_id: '1049882438210789' },
+            contacts: [{ wa_id: metaNum, profile: { name: `User ${metaNum}` } }],
+            messages: [{ id: `wamid.in.${metaNum}`, from: metaNum, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'Hi' } }]
+          }
+        }]
+      }]
+    }, { expectedPhoneNumberId: '1049882438210789' });
+
+    const conv = await sb.from('whatsapp_conversations').select('*').eq('phone', expectedPhone).single();
+    assert.equal(conv.data.phone, expectedPhone);
+    const s = await sendWhatsAppMessage(sb, { conversationId: conv.data.id, textBody: 'Reply' }, { fetchImpl: captureFetch, accessToken: 'tok', retryDelayMs: 0 });
+    assert.equal(s.sent, true);
+    assert.equal(sentPayloads[sentPayloads.length - 1].to, metaNum);
+  }
+});
+
+test('Part A2: phone-app chats without lead_id run matching on reply, stay paused, and do not repeat on multiple-match flag', async () => {
+  const { db, sb } = await setupLocalTestDb();
+  await db.exec(`
+    INSERT INTO public.leads (id, full_name, phone, assigned_salesperson) VALUES
+      ('l-a2-one', 'Existing Match', '+919877770001', 'Yameen'),
+      ('l-a2-d1', 'Dup 1', '+919877770003', 'Yameen'),
+      ('l-a2-d2', 'Dup 2', '09877770003', 'Yameen');
+  `);
+
+  // 1. Phone-app echo creates conversation without lead_id, paused
+  await processWhatsAppWebhookPayload(sb, {
+    object: 'whatsapp_business_account',
+    entry: [{
+      id: 'WABA_1',
+      changes: [{
+        field: 'smb_message_echoes',
+        value: {
+          metadata: { phone_number_id: '1049882438210789' },
+          message_echoes: [
+            { id: 'wamid.a2.echo.one', to: '919877770001', timestamp: '1766670000', type: 'text', text: { body: 'Hi from phone' } },
+            { id: 'wamid.a2.echo.none', to: '919877770002', timestamp: '1766670010', type: 'text', text: { body: 'Hi new from phone' } },
+            { id: 'wamid.a2.echo.dup', to: '919877770003', timestamp: '1766670020', type: 'text', text: { body: 'Hi dup from phone' } }
+          ]
+        }
+      }]
+    }]
+  }, { expectedPhoneNumberId: '1049882438210789' });
+
+  // Inbound reply to each:
+  for (const [n, num] of [['one', '919877770001'], ['none', '919877770002'], ['dup', '919877770003']]) {
+    await processWhatsAppWebhookPayload(sb, {
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: 'WABA_1',
+        changes: [{
+          field: 'messages',
+          value: {
+            metadata: { phone_number_id: '1049882438210789' },
+            contacts: [{ wa_id: num, profile: { name: `User ${n}` } }],
+            messages: [{ id: `wamid.a2.in.${n}`, from: num, timestamp: '1766670100', type: 'text', text: { body: 'Replying back' } }]
+          }
+        }]
+      }]
+    }, { expectedPhoneNumberId: '1049882438210789' });
+  }
+
+  // One match -> linked, stays paused
+  const cOne = await sb.from('whatsapp_conversations').select('*').eq('phone', '+919877770001').single();
+  assert.equal(cOne.data.lead_id, 'l-a2-one');
+  assert.equal(cOne.data.automation_status, 'paused');
+
+  // No match -> created lead, linked, stays paused
+  const cNone = await sb.from('whatsapp_conversations').select('*').eq('phone', '+919877770002').single();
+  assert.ok(cNone.data.lead_id);
+  assert.equal(cNone.data.automation_status, 'paused');
+
+  // Multiple matches -> paused & flagged; second inbound reply must NOT create new admin notifications
+  const cDup = await sb.from('whatsapp_conversations').select('*').eq('phone', '+919877770003').single();
+  assert.equal(cDup.data.lead_id, null);
+  assert.equal(cDup.data.needs_review, true);
+  assert.equal(cDup.data.automation_status, 'paused');
+
+  const notifsBefore = (await sb.from('notifications').select('*')).data.length;
+  await processWhatsAppWebhookPayload(sb, {
+    object: 'whatsapp_business_account',
+    entry: [{
+      id: 'WABA_1',
+      changes: [{
+        field: 'messages',
+        value: {
+          metadata: { phone_number_id: '1049882438210789' },
+          messages: [{ id: 'wamid.a2.in.dup.2', from: '919877770003', timestamp: '1766670200', type: 'text', text: { body: 'Second reply' } }]
+        }
+      }]
+    }]
+  }, { expectedPhoneNumberId: '1049882438210789' });
+  const notifsAfter = (await sb.from('notifications').select('*')).data.length;
+  assert.equal(notifsAfter, notifsBefore);
+});
+
+test('Part A3 & A4 & A5: pending claim returns retryable/503, atomic finalize_whatsapp_send + uncertain on save failure, exclusion dedupe/errors, raw_payload redaction, cleanup >7d, server updated_at', async () => {
+  const { db, sb, YAMEEN_UID } = await setupLocalTestDb();
+  const nowMs = Date.now();
+  const recentIso = new Date(nowMs - 60000).toISOString();
+
+  // A3: An event currently pending (fresh) returns EVENT_PENDING_RETRY (retryable: true)
+  const pendingPayload = {
+    object: 'whatsapp_business_account',
+    entry: [{ id: 'WABA_1', changes: [{ field: 'messages', value: { metadata: { phone_number_id: '1049882438210789' }, messages: [] } }] }]
+  };
+  await sb.from('whatsapp_events').insert({
+    id: 'evt-still-pending',
+    event_key: crypto.createHash('sha256').update(JSON.stringify(pendingPayload)).digest('hex'),
+    phone_number_id: '1049882438210789',
+    event_type: 'messages',
+    payload: pendingPayload,
+    processing_status: 'pending',
+    received_at: new Date().toISOString(),
+    processing_started_at: new Date().toISOString()
+  });
+  const pendingRes = await processWhatsAppWebhookPayload(sb, pendingPayload, { expectedPhoneNumberId: '1049882438210789', staleAfterSeconds: 300 });
+  assert.equal(pendingRes.retryable, true);
+  assert.equal(pendingRes.status, 'EVENT_PENDING_RETRY');
+
+  // A4: finalize_whatsapp_send saves ID, applies pending status without moving backwards, deletes pending row, and marks uncertain if saving ID fails
+  await db.exec(`
+    INSERT INTO public.leads (id, full_name, phone, assigned_salesperson) VALUES ('l-a4', 'A4 Lead', '+919888880001', 'Yameen');
+    INSERT INTO public.whatsapp_conversations (id, phone, lead_id, last_incoming_at, unread_count, updated_at)
+    VALUES ('c-a4', '+919888880001', 'l-a4', '${recentIso}', 2, '2020-01-01T00:00:00Z');
+    UPDATE public.whatsapp_settings SET test_mode = true, test_numbers = ARRAY['+919888880001'] WHERE id = 'default';
+  `);
+
+  // A4 case 1: pending 'delivered' arrives BEFORE send finishes
+  const sendWithEarlyDelivery = async () => {
+    const { error: psInsErr } = await sb.from('whatsapp_pending_statuses').insert({
+      wa_message_id: 'wamid.a4.1',
+      status: 'delivered',
+      status_at: new Date().toISOString(),
+      raw_payload: {}
+    });
+    assert.equal(psInsErr, null);
+    return new Response(JSON.stringify({ messages: [{ id: 'wamid.a4.1' }], debug_token: 'SECRET_TOK_999' }), { status: 200 });
+  };
+  const rA4 = await sendWhatsAppMessage(sb, { conversationId: 'c-a4', textBody: 'Hi A4', nowMs }, { fetchImpl: sendWithEarlyDelivery, accessToken: 'SECRET_TOK_999', retryDelayMs: 0 });
+  assert.equal(rA4.sent, true);
+  assert.equal(rA4.deliveryStatus, 'delivered');
+  const pendingAfter = await sb.from('whatsapp_pending_statuses').select('*').eq('wa_message_id', 'wamid.a4.1');
+  assert.equal(pendingAfter.data.length, 0);
+  // A5: raw_payload has token redacted
+  const msgA4 = await sb.from('whatsapp_messages').select('*').eq('id', rA4.messageId).single();
+  assert.equal(JSON.stringify(msgA4.data.raw_payload).includes('SECRET_TOK_999'), false);
+  assert.equal(JSON.stringify(msgA4.data.raw_payload).includes('[REDACTED_WHATSAPP_TOKEN]'), true);
+
+  // A4 case 2: if finalize_whatsapp_send fails after Meta returned 200, mark uncertain & do NOT resend
+  let metaCallsOnFinFail = 0;
+  const mockSbFinFail = {
+    from: (t) => sb.from(t),
+    rpc: (fn, args) => {
+      if (fn === 'finalize_whatsapp_send') {
+        return { single: async () => ({ data: null, error: { message: 'DB error saving ID with SECRET_TOK_999' } }) };
+      }
+      return sb.rpc(fn, args);
+    }
+  };
+  const rFinFail = await sendWhatsAppMessage(
+    mockSbFinFail,
+    { conversationId: 'c-a4', textBody: 'Fin fail', nowMs },
+    {
+      fetchImpl: async () => {
+        metaCallsOnFinFail++;
+        return new Response(JSON.stringify({ messages: [{ id: 'wamid.a4.finfail' }] }), { status: 200 });
+      },
+      accessToken: 'SECRET_TOK_999',
+      retryDelayMs: 0
+    }
+  );
+  assert.equal(metaCallsOnFinFail, 1);
+  assert.equal(rFinFail.uncertain, true);
+
+  // A5: Exclusions duplicate in another format gives clear error
+  const ex1 = await addWhatsAppExclusion(sb, { phone: '9888880009', reason: 'Stop' });
+  assert.equal(ex1.ok, true);
+  const ex2 = await addWhatsAppExclusion(sb, { phone: '+91 98888 80009', reason: 'Dup' });
+  assert.equal(ex2.ok, false);
+  assert.equal(ex2.duplicate, true);
+  assert.match(ex2.error, /already in the WhatsApp exclusion list/);
+
+  // A5: Pending status cleanup deletes >7d rows and keeps recent rows
+  await db.exec(`
+    INSERT INTO public.whatsapp_pending_statuses (wa_message_id, status, status_at, updated_at) VALUES
+      ('wamid.old.8d', 'delivered', now() - interval '8 days', now() - interval '8 days'),
+      ('wamid.new.1d', 'delivered', now() - interval '1 day', now() - interval '1 day');
+  `);
+  const cleaned = await cleanupOldPendingStatuses(sb);
+  assert.equal(cleaned, 1);
+  const remainingPs = await sb.from('whatsapp_pending_statuses').select('wa_message_id');
+  assert.deepEqual(remainingPs.data.map((r) => r.wa_message_id), ['wamid.new.1d']);
+
+  // A5: Sales user setting unread_count = 0 gets server-side updated_at
+  await db.exec(`BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '${YAMEEN_UID}', true);`);
+  await db.query(`UPDATE public.whatsapp_conversations SET unread_count = 0, updated_at = '2020-01-01T00:00:00Z' WHERE id = 'c-a4'`);
+  const cA4After = await db.query(`SELECT updated_at FROM public.whatsapp_conversations WHERE id = 'c-a4'`);
+  assert.equal(new Date(cA4After.rows[0].updated_at).getFullYear() >= 2026, true);
+  await db.exec('COMMIT;');
 });

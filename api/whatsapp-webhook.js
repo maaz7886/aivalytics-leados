@@ -72,6 +72,9 @@ export default async function handler(req, res) {
 
       const supabase = getSupabaseClient();
       const outcome = await processWhatsAppWebhookPayload(supabase, payload);
+      if (outcome?.retryable || outcome?.status === 'EVENT_PENDING_RETRY') {
+        return res.status(503).json(outcome);
+      }
       return res.status(200).json(outcome);
     } catch (err) {
       console.error('[whatsapp-webhook] Error:', redactSyncErrorMessage(err?.message));

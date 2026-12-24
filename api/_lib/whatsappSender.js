@@ -31,14 +31,68 @@ export function redactWhatsAppError(message, accessToken = process.env.WHATSAPP_
   return text;
 }
 
-export function normalizeWhatsAppPhone(raw) {
+export function redactObject(obj, accessToken = process.env.WHATSAPP_ACCESS_TOKEN) {
+  if (!obj || typeof obj !== 'object') return obj;
+  try {
+    return JSON.parse(redactWhatsAppError(JSON.stringify(obj), accessToken));
+  } catch {
+    return {};
+  }
+}
+
+export function normalizeWhatsAppPhone(raw, { fromMeta = false } = {}) {
   const str = String(raw || '').trim();
   if (!str) return '';
   const digits = str.replace(/\D/g, '');
   if (!digits) return '';
-  if (digits.length === 10) return `+91${digits}`;
-  if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`;
-  return `+${digits}`;
+
+  // Numbers from Meta (from, wa_id, to) already include country code
+  if (fromMeta) return `+${digits}`;
+
+  // Stored number starting with + or 00 keeps its country code
+  if (str.startsWith('+')) return `+${digits}`;
+  if (str.startsWith('00')) {
+    const rest = digits.replace(/^00+/, '');
+    return rest ? `+${rest}` : '';
+  }
+
+  // Add +91 ONLY to 10-digit Indian mobile (6-9) or 0 + 10-digit Indian mobile
+  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
+  if (/^0[6-9]\d{9}$/.test(digits)) return `+91${digits.slice(1)}`;
+
+  // Unclear number: do not guess a country
+  return '';
+}
+
+export async function addWhatsAppExclusion(supabase, { phone, reason = '' }) {
+  const norm = normalizeWhatsAppPhone(phone);
+  if (!norm) {
+    return {
+      ok: false,
+      error: 'Enter a valid phone number with country code (for example +65...) or a 10-digit Indian mobile number.'
+    };
+  }
+  const { data, error } = await supabase
+    .from('whatsapp_exclusions')
+    .insert({
+      id: `waex-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      phone: norm,
+      reason: String(reason || '').trim(),
+      created_at: new Date().toISOString()
+    })
+    .select('*')
+    .single();
+  if (error) {
+    if (error.code === '23505') {
+      return {
+        ok: false,
+        duplicate: true,
+        error: `This number (${norm}) is already in the WhatsApp exclusion list.`
+      };
+    }
+    return { ok: false, error: error.message || 'Failed to add WhatsApp exclusion.' };
+  }
+  return { ok: true, exclusion: data };
 }
 
 export function isWithin24HourWindow(lastIncomingAt, nowMs = Date.now()) {
@@ -284,37 +338,29 @@ export async function sendWhatsAppMessage(
 
     if (response.ok && parsed?.messages?.[0]?.id) {
       const waMessageId = String(parsed.messages[0].id);
-      let finalStatus = 'sent';
-      let finalStatusAt = new Date().toISOString();
-      let finalError = '';
+      const safeRawPayload = redactObject(parsed, accessToken);
 
-      // Apply any early delivery status that arrived before wa_message_id was saved (Item 10)
-      const { data: pendingSt } = await supabase
-        .from('whatsapp_pending_statuses')
-        .select('*')
-        .eq('wa_message_id', waMessageId)
-        .maybeSingle();
+      // Atomically save wa_message_id first, apply any pending status, then delete it (A4)
+      const { data: finData, error: finErr } = await supabase
+        .rpc('finalize_whatsapp_send', {
+          p_msg_id: msgId,
+          p_wa_message_id: waMessageId,
+          p_raw_payload: safeRawPayload,
+          p_status_at: new Date().toISOString()
+        })
+        .single();
 
-      if (pendingSt) {
-        const pendingRank = STATUS_RANK[pendingSt.status] ?? 0;
-        if (pendingSt.status === 'failed' || pendingRank > STATUS_RANK.sent) {
-          finalStatus = pendingSt.status;
-          finalStatusAt = pendingSt.status_at || finalStatusAt;
-          finalError = pendingSt.error_message || '';
-        }
-        await supabase.from('whatsapp_pending_statuses').delete().eq('wa_message_id', waMessageId);
+      if (finErr || !finData) {
+        const saveErrText = redactWhatsAppError(
+          finErr?.message || 'Failed to save Meta message ID after send',
+          accessToken
+        );
+        await markUncertainSend(supabase, msgId, conversationId, saveErrText);
+        return { sent: false, uncertain: true, messageId: msgId, waMessageId, error: saveErrText };
       }
 
-      await supabase
-        .from('whatsapp_messages')
-        .update({
-          wa_message_id: waMessageId,
-          delivery_status: finalStatus,
-          delivery_status_at: finalStatusAt,
-          ...(finalError ? { error_message: finalError } : {}),
-          raw_payload: parsed
-        })
-        .eq('id', msgId);
+      const finalStatus = finData.delivery_status || 'sent';
+      const finalStatusAt = finData.delivery_status_at || new Date().toISOString();
 
       await supabase.rpc('record_whatsapp_conversation_activity', {
         p_conv_id: conversationId,
@@ -359,7 +405,11 @@ export async function sendWhatsAppMessage(
     // Clear 4xx permanent failure (or exhausted rate-limit retries)
     await supabase
       .from('whatsapp_messages')
-      .update({ delivery_status: 'failed', error_message: lastErrorText, raw_payload: parsed || {} })
+      .update({
+        delivery_status: 'failed',
+        error_message: lastErrorText,
+        raw_payload: redactObject(parsed || {}, accessToken)
+      })
       .eq('id', msgId);
 
     return { sent: false, failed: true, messageId: msgId, error: lastErrorText };

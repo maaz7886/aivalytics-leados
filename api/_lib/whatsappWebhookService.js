@@ -171,8 +171,8 @@ async function resolveLeadLinkForPhone(supabase, normPhone, contactName, createL
   return { leadId, assignee, automationStatus, needsReview, reviewReason };
 }
 
-async function findOrCreateConversation(supabase, { phone, metaUserId, contactName, createLeadIfMissing = true }) {
-  const normPhone = normalizeWhatsAppPhone(phone);
+async function findOrCreateConversation(supabase, { phone, metaUserId, contactName, createLeadIfMissing = true, fromMeta = true }) {
+  const normPhone = normalizeWhatsAppPhone(phone, { fromMeta });
   const cleanMetaId = String(metaUserId || '').trim();
 
   if (!normPhone && !cleanMetaId) {
@@ -239,8 +239,41 @@ async function findOrCreateConversation(supabase, { phone, metaUserId, contactNa
     return upgraded;
   }
 
-  if (byPhone) return byPhone;
-  if (byMeta) return byMeta;
+  const existingConv = byPhone || byMeta;
+  if (existingConv) {
+    // A2: Chats started from phone app (or without a lead) run normal matching on inbound reply
+    const alreadyMultipleFlagged =
+      existingConv.needs_review && /Multiple LeadOS leads/i.test(existingConv.review_reason || '');
+    if (createLeadIfMissing && existingConv.phone && !existingConv.lead_id && !alreadyMultipleFlagged) {
+      const resolved = await resolveLeadLinkForPhone(supabase, existingConv.phone, contactName, true);
+      if (resolved.leadId || resolved.needsReview) {
+        const updateFields = {
+          updated_at: new Date().toISOString()
+        };
+        if (resolved.leadId) {
+          updateFields.lead_id = resolved.leadId;
+          updateFields.assignee = existingConv.assignee || resolved.assignee;
+        }
+        if (resolved.needsReview) {
+          // Preserve paused if already paused, otherwise pause
+          updateFields.automation_status = 'paused';
+          updateFields.needs_review = true;
+          updateFields.review_reason = resolved.reviewReason;
+        }
+        const { data: linkedConv, error: linkErr } = await supabase
+          .from('whatsapp_conversations')
+          .update(updateFields)
+          .eq('id', existingConv.id)
+          .select('*')
+          .single();
+        if (linkErr) {
+          throw new Error(`Failed to link lead to existing conversation: ${linkErr.message}`);
+        }
+        return linkedConv;
+      }
+    }
+    return existingConv;
+  }
 
   // Case 3: Brand new conversation
   let resolved = {
@@ -454,7 +487,7 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
         delivery_status: 'received',
         delivery_status_at: msgIso,
         sender_kind: 'lead',
-        sender_name: contactName || normalizeWhatsAppPhone(phone) || metaUserId || 'Lead',
+        sender_name: contactName || normalizeWhatsAppPhone(phone, { fromMeta: true }) || metaUserId || 'Lead',
         meta_timestamp: msgIso,
         applied_to_conversation: false,
         created_at: msgIso
@@ -491,10 +524,13 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
         if (rpcErr) {
           throw new Error(`Failed to update conversation activity: ${rpcErr.message}`);
         }
-        await supabase
+        const { error: appliedErr } = await supabase
           .from('whatsapp_messages')
           .update({ applied_to_conversation: true })
           .eq('id', savedMsgId);
+        if (appliedErr) {
+          throw new Error(`Failed to mark inbound message applied_to_conversation: ${appliedErr.message}`);
+        }
       }
 
       results.push({ type: 'message', wamid, conversationId: conv.id });
@@ -587,10 +623,13 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
       if (rpcErr) {
         throw new Error(`Failed to update conversation after phone-app echo: ${rpcErr.message}`);
       }
-      await supabase
+      const { error: appliedErr } = await supabase
         .from('whatsapp_messages')
         .update({ applied_to_conversation: true })
         .eq('id', savedMsgId);
+      if (appliedErr) {
+        throw new Error(`Failed to mark echo applied_to_conversation: ${appliedErr.message}`);
+      }
 
       results.push({ type: 'smb_message_echo', wamid, conversationId: conv.id, paused: true });
     }
@@ -620,7 +659,7 @@ async function runClaimedEvent(supabase, eventId, payload, expectedPhoneNumberId
       }
     }
 
-    await supabase
+    const { error: finalEvtErr } = await supabase
       .from('whatsapp_events')
       .update({
         processing_status: anyProcessed ? 'processed' : 'ignored',
@@ -628,6 +667,10 @@ async function runClaimedEvent(supabase, eventId, payload, expectedPhoneNumberId
         last_error: ''
       })
       .eq('id', eventId);
+
+    if (finalEvtErr) {
+      throw new Error(`Failed to update final whatsapp_events status: ${finalEvtErr.message}`);
+    }
 
     return {
       status: anyProcessed ? 'PROCESSED' : 'IGNORED',
@@ -683,6 +726,14 @@ export async function processWhatsAppWebhookPayload(
   }
 
   if (!claim.claimed) {
+    if (claim.status === 'pending') {
+      return {
+        status: 'EVENT_PENDING_RETRY',
+        retryable: true,
+        eventId: claim.event_id,
+        priorStatus: claim.status
+      };
+    }
     return {
       status: 'DUPLICATE_EVENT_IGNORED',
       eventId: claim.event_id,
@@ -744,4 +795,16 @@ export async function retryFailedWhatsAppEvents(
   }
 
   return summary;
+}
+
+export async function cleanupOldPendingStatuses(supabase) {
+  const { data, error } = await supabase.rpc('cleanup_old_whatsapp_pending_statuses');
+  if (error) {
+    throw new Error(`Failed to clean up old whatsapp_pending_statuses: ${error.message}`);
+  }
+  if (typeof data === 'number') return data;
+  if (Array.isArray(data) && data[0]) {
+    return Number(data[0].cleanup_old_whatsapp_pending_statuses ?? Object.values(data[0])[0] ?? 0);
+  }
+  return Number(data || 0);
 }
