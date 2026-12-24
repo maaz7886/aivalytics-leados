@@ -31,6 +31,13 @@ function isStopMessage(text) {
   return /^(stop|unsubscribe)$/i.test(clean);
 }
 
+// Opt-out buttons Meta or a template can show. The whole label must match.
+const OPT_OUT_BUTTONS = new Set(['stop', 'unsubscribe', 'stop promotions', 'stop messages', 'opt out', 'opt-out']);
+
+function isStopButton(text) {
+  return OPT_OUT_BUTTONS.has(String(text || '').trim().replace(/\s+/g, ' ').toLowerCase());
+}
+
 function detectFreeLearningLead(lead) {
   const combined = { ...(lead?.answers || {}), ...(lead?.form_answers || {}) };
   for (const val of Object.values(combined)) {
@@ -263,6 +270,34 @@ async function sendAutoReply(
   return res;
 }
 
+// Only an active chat is closed, so a staff pause made meanwhile is kept
+async function markConversationCompleted(supabase, convId) {
+  await supabase
+    .from('whatsapp_conversations')
+    .update({ automation_status: 'completed', updated_at: new Date().toISOString() })
+    .eq('id', convId)
+    .eq('automation_status', 'active');
+}
+
+// One confirmation per booking, however many taps or retries reach here
+async function sendBookingConfirmation(supabase, convId, bookingId, slotStartMs, replyOpts, inboundMsgId) {
+  const ist = toIstParts(slotStartMs);
+  const sendRes = await sendAutoReply(
+    supabase,
+    convId,
+    buildStep4BookedMessage({ dayDateLabel: ist.dayDateLabel, timeLabel: ist.timeLabel }),
+    `booking_confirm:${bookingId}`,
+    replyOpts,
+    inboundMsgId,
+    'booked'
+  );
+  // A duplicate still being sent by the other request is left for that request to close
+  if (!sendRes?.duplicateSendBlocked || sendRes.sent) {
+    await markConversationCompleted(supabase, convId);
+  }
+  return sendRes;
+}
+
 async function pauseForQuestionOrMedia(supabase, conv, wamid, settings, sendOpts) {
   const assignee = conv.assignee || settings?.default_assignee || 'Yameen';
   await alertTeam(
@@ -322,6 +357,9 @@ export async function handleInboundPhase3Flow(
       existingMessage.flow_client_send_id,
       sendOpts
     );
+    if (existingMessage.flow_step === 'booked' && sendRes?.sent) {
+      await markConversationCompleted(supabase, conv.id);
+    }
     return { action: 'retried_exact_reply', sendRes };
   }
 
@@ -337,7 +375,10 @@ export async function handleInboundPhase3Flow(
     .maybeSingle();
 
   // 2. STOP / UNSUBSCRIBE in any capitals -> record opt-out & stop FIRST, then send at most 1 confirmation
-  if (messageType === 'text' && isStopMessage(textBody)) {
+  if (
+    (messageType === 'text' && isStopMessage(textBody)) ||
+    (messageType === 'button' && isStopButton(msg?.button?.text || textBody))
+  ) {
     const alreadyConfirmed = Boolean(conv.opt_out_confirmation_sent);
     await supabase
       .from('whatsapp_conversations')
@@ -381,6 +422,22 @@ export async function handleInboundPhase3Flow(
   // 3. Respect automation_enabled = false, non-active status, needs_review, or opted_out
   if (!settings?.automation_enabled || conv.opted_out || conv.needs_review) {
     return { action: 'skipped_inactive_or_disabled' };
+  }
+
+  // 3b. The chat was marked booked but the confirmation may never have gone out (crash).
+  // A retry or repeat tap on that slot sends it; the booking-based send ID stops a second copy.
+  const tappedSlot = /^(?:step3a:)?slot:(.+)$/.exec(parseAnyInteractiveId(msg))?.[1];
+  if (tappedSlot && conv.booking_id && conv.automation_status === 'active') {
+    const { data: booking, error: bookingErr } = await supabase
+      .from('call_bookings')
+      .select('*')
+      .eq('id', conv.booking_id)
+      .maybeSingle();
+    if (bookingErr) throw new Error(`Booking lookup failed: ${bookingErr.message}`);
+    if (booking?.status === 'booked' && new Date(booking.slot_start).getTime() === Date.parse(tappedSlot)) {
+      const sendRes = await sendBookingConfirmation(supabase, conv.id, booking.id, Date.parse(tappedSlot), replyOpts, inboundMsgId);
+      return { action: 'booked_and_confirmed_recovery', bookingId: booking.id, sendRes };
+    }
   }
 
   // 4. Messages after booking or after conversation completed -> save and alert team, never restart
@@ -751,20 +808,14 @@ export async function handleInboundPhase3Flow(
             })
             .eq('id', conv.id);
 
-          const sendRes = await sendAutoReply(
+          const sendRes = await sendBookingConfirmation(
             supabase,
             conv.id,
-            buildStep4BookedMessage({ dayDateLabel: istSame.dayDateLabel, timeLabel: istSame.timeLabel }),
-            `reply:${wamid}:step4`,
+            bookRes.existingBookingId,
+            Date.parse(bookRes.existingSlotStartIso),
             replyOpts,
-            inboundMsgId,
-            'booked'
+            inboundMsgId
           );
-
-          await supabase
-            .from('whatsapp_conversations')
-            .update({ automation_status: 'completed', updated_at: new Date().toISOString() })
-            .eq('id', conv.id);
 
           return { action: 'booked_and_confirmed_recovery', bookingId: bookRes.existingBookingId, sendRes };
         }
@@ -797,20 +848,14 @@ export async function handleInboundPhase3Flow(
     });
     if (!updated) return { action: 'concurrent_step_skip' };
 
-    const sendRes = await sendAutoReply(
+    const sendRes = await sendBookingConfirmation(
       supabase,
       conv.id,
-      buildStep4BookedMessage({ dayDateLabel: ist.dayDateLabel, timeLabel: ist.timeLabel }),
-      `reply:${wamid}:step4`,
+      bookRes.bookingId,
+      Date.parse(bookRes.slotStartIso),
       replyOpts,
-      inboundMsgId,
-      'booked'
+      inboundMsgId
     );
-
-    await supabase
-      .from('whatsapp_conversations')
-      .update({ automation_status: 'completed', updated_at: new Date().toISOString() })
-      .eq('id', conv.id);
 
     return { action: 'booked_and_confirmed', bookingId: bookRes.bookingId, sendRes };
   }

@@ -64,6 +64,7 @@ export interface WhatsAppSettingsRow {
   automation_enabled: boolean;
   test_mode: boolean;
   form_template_enabled: boolean;
+  form_template_name?: string;
   test_numbers: string[];
   program_fee: number;
   curriculum_link: string;
@@ -267,6 +268,33 @@ export async function fetchWhatsAppForLead(leadId: string): Promise<{
     messages: ((msgs || []) as WhatsAppMessageRow[]).reverse(),
     booking: (booking as WhatsAppBookingRow) || null
   };
+}
+
+export async function fetchWhatsAppCalls(): Promise<{
+  bookings: WhatsAppBookingRow[];
+  leads: { id: string; full_name: string | null }[];
+}> {
+  if (!isSupabaseConfigured) return { bookings: [], leads: [] };
+  const cols = 'id, lead_id, conversation_id, call_owner, slot_start, slot_end, status, notes';
+  // All unmarked calls, plus blocks that have not ended yet
+  const [booked, blocked] = await Promise.all([
+    supabase.from('call_bookings').select(cols).eq('status', 'booked').order('slot_start', { ascending: true }).limit(300),
+    supabase
+      .from('call_bookings')
+      .select(cols)
+      .eq('status', 'blocked')
+      .gte('slot_end', new Date().toISOString())
+      .order('slot_start', { ascending: true })
+      .limit(100)
+  ]);
+  const error = booked.error || blocked.error;
+  if (error) throw new Error(error.message);
+  const bookings = [...(booked.data || []), ...(blocked.data || [])] as WhatsAppBookingRow[];
+  const leadIds = Array.from(new Set(bookings.map((b) => b.lead_id).filter(Boolean))) as string[];
+  if (leadIds.length === 0) return { bookings, leads: [] };
+  const { data: leads, error: leadErr } = await supabase.from('leads').select('id, full_name').in('id', leadIds);
+  if (leadErr) throw new Error(leadErr.message);
+  return { bookings, leads: leads || [] };
 }
 
 export async function fetchWhatsAppAlerts(): Promise<WhatsAppAlertRow[]> {

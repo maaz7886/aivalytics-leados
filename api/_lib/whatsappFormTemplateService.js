@@ -4,6 +4,7 @@
 // form_template_enabled_at.
 
 import crypto from 'node:crypto';
+import { toIstParts } from './whatsappBookingService.js';
 import { extractFormReuseAnswers } from './whatsappFlowService.js';
 import { extractFirstName } from './whatsappMessages.js';
 import { normalizeWhatsAppPhone, sendWhatsAppMessage } from './whatsappSender.js';
@@ -43,6 +44,11 @@ export async function sendPendingFormTemplates(
   }
   if (!settings?.automation_enabled || !settings?.form_template_enabled || !settings?.form_template_enabled_at) {
     return { sent: 0, skipped: 'form_template_disabled' };
+  }
+  // Same hours as the reminders: 10:00 AM to before 9:00 PM IST. Later leads simply wait.
+  const { hour } = toIstParts(nowMs);
+  if (hour < 10 || hour >= 21) {
+    return { sent: 0, skipped: 'outside_send_hours' };
   }
   // Without a token nothing can be sent, so don't create conversations for anyone
   if (!(sendOpts.accessToken ?? process.env.WHATSAPP_ACCESS_TOKEN)) {

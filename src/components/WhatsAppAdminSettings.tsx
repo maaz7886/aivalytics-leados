@@ -12,6 +12,7 @@ import {
   type WhatsAppExclusionRow,
   type WhatsAppSettingsRow
 } from '../services/whatsappService';
+import { FORM_TEMPLATE_CONFIRM_TEXT, buildSettingsFormPatch } from '../services/whatsappAdmin';
 import { AlertTriangle, Check, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 
 export const WhatsAppAdminSettings: React.FC = () => {
@@ -26,6 +27,7 @@ export const WhatsAppAdminSettings: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [confirmEnableOpen, setConfirmEnableOpen] = useState(false);
+  const [confirmTemplateOpen, setConfirmTemplateOpen] = useState(false);
   const [testNumbersText, setTestNumbersText] = useState('');
   const [newExclPhone, setNewExclPhone] = useState('');
   const [newExclReason, setNewExclReason] = useState('');
@@ -85,25 +87,38 @@ export const WhatsAppAdminSettings: React.FC = () => {
     }
   };
 
+  const handleToggleFormTemplate = async () => {
+    if (!settings) return;
+    if (!settings.form_template_enabled) {
+      setConfirmTemplateOpen(true);
+      return;
+    }
+    await saveSwitch({ form_template_enabled: false }, 'Form template turned OFF.');
+  };
+
+  // Saves one switch without discarding unsaved edits in the form below
+  const saveSwitch = async (patch: Partial<WhatsAppSettingsRow>, toast: string) => {
+    setSaving(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const updated = await updateWhatsAppSettings(patch);
+      setSettings((current) =>
+        current ? { ...current, form_template_enabled: updated.form_template_enabled } : updated
+      );
+      setStatusMsg(toast);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to save settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settings) return;
-    const parsedNumbers = testNumbersText
-      .split(/[\n,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     await saveSettingsPatch(
-      {
-        test_mode: settings.test_mode,
-        test_numbers: parsedNumbers,
-        curriculum_link: settings.curriculum_link,
-        call_owner: settings.call_owner,
-        call_hours_start: settings.call_hours_start,
-        call_hours_end: settings.call_hours_end,
-        slot_length_minutes: Number(settings.slot_length_minutes || 30),
-        default_assignee: settings.default_assignee
-      },
+      buildSettingsFormPatch(settings, testNumbersText),
       'WhatsApp automation settings saved.'
     );
   };
@@ -226,6 +241,63 @@ export const WhatsAppAdminSettings: React.FC = () => {
         <div className="px-3 py-2 rounded-[6px] bg-[#FEF3F2] border border-[#FECDCA] text-xs text-[#B42318] flex items-center gap-1.5">
           <AlertTriangle className="w-4 h-4" />
           {errorMsg}
+        </div>
+      )}
+
+      {/* Form-only template switch */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-[8px] bg-[#F7F7F5] border border-[#E6E6E3] text-xs">
+        <div className="min-w-0">
+          <div className="font-semibold text-[#1F1F1D]">Message form leads who haven't written to us</div>
+          <div className="text-[11px] text-[#6B6B66] break-all">
+            Template: {settings.form_template_name || 'aipm_start_v1'} · 10 AM to 9 PM IST
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={settings.form_template_enabled}
+          onClick={handleToggleFormTemplate}
+          disabled={saving}
+          className={`px-4 py-2 rounded-[8px] font-semibold border cursor-pointer disabled:opacity-50 ${
+            settings.form_template_enabled
+              ? 'bg-[#ECFDF3] text-[#0A6F3D] border-[#ABEFC6]'
+              : 'bg-white text-[#6B6B66] border-[#E6E6E3]'
+          }`}
+        >
+          {settings.form_template_enabled ? 'Template: ON' : 'Template: OFF'}
+        </button>
+      </div>
+
+      {confirmTemplateOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" className="bg-white border border-[#E6E6E3] rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 text-[#B54708] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-[#1F1F1D]">Turn ON the form template?</h3>
+                <p className="text-xs text-[#6B6B66]">{FORM_TEMPLATE_CONFIRM_TEXT}</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmTemplateOpen(false)}
+                className="px-3 py-1.5 rounded-[6px] border border-[#E6E6E3] text-xs font-medium text-[#1F1F1D] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setConfirmTemplateOpen(false);
+                  await saveSwitch({ form_template_enabled: true }, 'Form template turned ON.');
+                }}
+                className="px-3 py-1.5 rounded-[6px] bg-[#0A6F3D] text-white text-xs font-semibold cursor-pointer"
+              >
+                Confirm & Turn ON
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

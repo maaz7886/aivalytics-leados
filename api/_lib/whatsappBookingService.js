@@ -329,8 +329,56 @@ async function assertAdminUser(supabase, accessToken) {
   return email;
 }
 
-export async function adminBlockCallTime(supabase, accessToken, { callOwner = 'Maaz', slotStart, slotEnd, notes = '' }) {
+function actionError(message, statusCode) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+const UNAVAILABLE = 'Overlapping active call booking or blocked time: that time is not available.';
+
+function isClash(error) {
+  return ['23P01', '23505'].includes(error?.code) || /overlap|excl_call_bookings|duplicate key/i.test(error?.message || '');
+}
+
+function parseSlot(start, end) {
+  const startMs = Date.parse(start);
+  const endMs = Date.parse(end);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    throw actionError('Enter a start time and a later end time.', 400);
+  }
+  return { startIso: new Date(startMs).toISOString(), endIso: new Date(endMs).toISOString(), startMs, endMs };
+}
+
+async function loadOpenBooking(supabase, bookingId, allowed) {
+  const { data, error } = await supabase.from('call_bookings').select('*').eq('id', bookingId).maybeSingle();
+  if (error) throw new Error(`Failed to load booking: ${error.message}`);
+  if (!data) throw actionError('Booking not found.', 404);
+  if (!allowed.includes(data.status)) {
+    throw actionError(`This booking is already ${data.status}. Refresh the list.`, 409);
+  }
+  return data;
+}
+
+// Keep the lead's "next step" in line with the call. Never overwrites a next step someone else set.
+async function syncLeadNextStep(supabase, leadId, fields) {
+  if (!leadId) return;
+  const { error } = await supabase
+    .from('leads')
+    .update({ ...fields, updated_at: new Date().toISOString() })
+    .eq('id', leadId)
+    .eq('next_step_type', 'Call with Maaz');
+  if (error) console.error('[whatsapp-booking] lead next step not updated:', error.message);
+}
+
+export async function adminBlockCallTime(supabase, accessToken, { callOwner, slotStart, slotEnd, notes = '' }) {
   const adminEmail = await assertAdminUser(supabase, accessToken);
+  const slot = parseSlot(slotStart, slotEnd);
+  let owner = callOwner;
+  if (!owner) {
+    const { data: settings } = await supabase.from('whatsapp_settings').select('call_owner').eq('id', 'default').maybeSingle();
+    owner = settings?.call_owner || 'Maaz';
+  }
   const id = `wabk-blk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const nowIso = new Date().toISOString();
 
@@ -338,9 +386,9 @@ export async function adminBlockCallTime(supabase, accessToken, { callOwner = 'M
     .from('call_bookings')
     .insert({
       id,
-      call_owner: callOwner,
-      slot_start: new Date(slotStart).toISOString(),
-      slot_end: new Date(slotEnd).toISOString(),
+      call_owner: owner,
+      slot_start: slot.startIso,
+      slot_end: slot.endIso,
       status: 'blocked',
       notes: String(notes || ''),
       updated_by: adminEmail,
@@ -351,6 +399,7 @@ export async function adminBlockCallTime(supabase, accessToken, { callOwner = 'M
     .single();
 
   if (error) {
+    if (isClash(error)) throw actionError(UNAVAILABLE, 409);
     throw new Error(`Failed to block call time: ${error.message}`);
   }
   return data;
@@ -358,6 +407,7 @@ export async function adminBlockCallTime(supabase, accessToken, { callOwner = 'M
 
 export async function adminCancelCallBooking(supabase, accessToken, { bookingId, reason = '' }) {
   const adminEmail = await assertAdminUser(supabase, accessToken);
+  const booking = await loadOpenBooking(supabase, bookingId, ['booked', 'blocked']);
   const nowIso = new Date().toISOString();
 
   const { data, error } = await supabase
@@ -369,40 +419,54 @@ export async function adminCancelCallBooking(supabase, accessToken, { bookingId,
       updated_at: nowIso
     })
     .eq('id', bookingId)
+    .eq('status', booking.status)
     .select('*')
     .single();
 
   if (error) {
     throw new Error(`Failed to cancel booking: ${error.message}`);
   }
+  if (booking.status === 'booked') {
+    await syncLeadNextStep(supabase, booking.lead_id, { next_step: null, next_step_at: null, next_step_type: null });
+  }
   return data;
 }
 
 export async function adminRescheduleCallBooking(supabase, accessToken, { bookingId, newSlotStart, newSlotEnd, notes = '' }) {
   const adminEmail = await assertAdminUser(supabase, accessToken);
+  const slot = parseSlot(newSlotStart, newSlotEnd);
+  await loadOpenBooking(supabase, bookingId, ['booked']);
   const newId = `wabk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  // One transaction: if the new time clashes, the original booking stays
   const { data: created, error } = await supabase
     .rpc('admin_reschedule_call_booking', {
       p_booking_id: bookingId,
       p_new_booking_id: newId,
-      p_new_slot_start: new Date(newSlotStart).toISOString(),
-      p_new_slot_end: new Date(newSlotEnd).toISOString(),
+      p_new_slot_start: slot.startIso,
+      p_new_slot_end: slot.endIso,
       p_notes: String(notes || ''),
       p_admin_email: adminEmail
     })
     .single();
 
   if (error || !created) {
+    if (isClash(error)) throw actionError(UNAVAILABLE, 409);
     throw new Error(`Failed to reschedule booking: ${error?.message || 'Unknown error'}`);
   }
+  const ist = toIstParts(slot.startMs);
+  await syncLeadNextStep(supabase, created.lead_id, {
+    next_step: `Call with ${created.call_owner} on ${ist.dayDateLabel} at ${ist.timeLabel} IST`,
+    next_step_at: slot.startIso
+  });
   return created;
 }
 
 export async function adminMarkCallOutcome(supabase, accessToken, { bookingId, outcome, notes = '' }) {
   const adminEmail = await assertAdminUser(supabase, accessToken);
   if (!['completed', 'missed'].includes(outcome)) {
-    throw new Error('Outcome must be "completed" or "missed".');
+    throw actionError('Outcome must be "completed" or "missed".', 400);
   }
+  await loadOpenBooking(supabase, bookingId, ['booked']);
   const nowIso = new Date().toISOString();
   const { data, error } = await supabase
     .from('call_bookings')
@@ -414,6 +478,7 @@ export async function adminMarkCallOutcome(supabase, accessToken, { bookingId, o
       updated_at: nowIso
     })
     .eq('id', bookingId)
+    .eq('status', 'booked')
     .select('*')
     .single();
 

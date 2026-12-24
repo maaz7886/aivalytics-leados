@@ -193,6 +193,19 @@ export async function handleWhatsAppSendAction(supabase, auth, body = {}) {
     return addWhatsAppExclusion(supabase, { phone: body.phone, reason: body.reason });
   }
 
+  // A time that has already gone by can't be blocked or moved to
+  const newTime = action === 'booking_block' ? body.slotEnd : action === 'booking_reschedule' ? body.newSlotStart : null;
+  if (newTime && Date.parse(newTime) <= Date.now()) {
+    if (auth.role !== 'admin') {
+      const err = new Error('Forbidden: Admin access required for booking management.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const err = new Error('That time is not available: it is already past.');
+    err.statusCode = 409;
+    throw err;
+  }
+
   if (action === 'booking_block') {
     const booking = await adminBlockCallTime(supabase, auth.accessToken, body);
     return { ok: true, booking };

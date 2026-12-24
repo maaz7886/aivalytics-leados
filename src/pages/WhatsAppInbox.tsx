@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { WhatsAppCalls } from '../components/WhatsAppCalls';
 import {
   fetchWhatsAppAlerts,
   fetchWhatsAppConversations,
@@ -103,6 +104,7 @@ export default function WhatsAppInbox() {
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [view, setView] = useState<'inbox' | 'calls'>('inbox');
   const [filter, setFilter] = useState<FilterTab>(isAdmin ? 'all' : 'mine');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get('conv'));
@@ -320,7 +322,23 @@ export default function WhatsAppInbox() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <div className="inline-flex gap-1">
+              {(['inbox', 'calls'] as const).map((v) => (
+                <button
+                  key={v}
+                  onClick={() => setView(v)}
+                  aria-pressed={view === v}
+                  className={`px-2.5 py-1 rounded-[6px] text-xs font-medium cursor-pointer ${
+                    view === v ? 'bg-[#EEF0FD] text-[#3B4BDB] font-semibold' : 'text-[#6B6B66] hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  {v === 'inbox' ? 'Inbox' : 'Calls'}
+                </button>
+              ))}
+            </div>
+          )}
           {alerts.length > 0 && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEF3F2] text-[#B42318] border border-[#FECDCA]">
               <Bell className="w-3 h-3" />
@@ -368,8 +386,19 @@ export default function WhatsAppInbox() {
         </div>
       )}
 
+      {isAdmin && view === 'calls' && (
+        <WhatsAppCalls
+          onOpenChat={(id) => {
+            setView('inbox');
+            setSelectedId(id);
+            setSearchParams({ conv: id });
+            setMobilePane('chat');
+          }}
+        />
+      )}
+
       {/* Main 3-Pane Workspace */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className={`flex-1 min-h-0 overflow-hidden ${isAdmin && view === 'calls' ? 'hidden' : 'flex'}`}>
         {/* PANE 1: Conversation List */}
         <div
           className={`${

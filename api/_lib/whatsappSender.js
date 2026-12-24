@@ -328,6 +328,19 @@ export async function sendWhatsAppMessage(
     throw new Error('WHATSAPP_ACCESS_TOKEN is not configured.');
   }
 
+  // A person replying takes the chat over. Stopped and completed chats are left as they are.
+  const pauseIfStaff = async () => {
+    if (isAutomation) return;
+    const { error: pauseErr } = await supabase
+      .from('whatsapp_conversations')
+      .update({ automation_status: 'paused', updated_at: new Date().toISOString() })
+      .eq('id', conversationId)
+      .eq('automation_status', 'active');
+    if (pauseErr) {
+      throw new Error(`Message sent, but automation could not be paused: ${redactWhatsAppError(pauseErr.message, accessToken)}`);
+    }
+  };
+
   // 4. Idempotent pre-send recording in whatsapp_messages BEFORE calling Meta
   const sendKey = clientSendId || `send-${conversationId}-${crypto.randomUUID()}`;
   const msgId = `wamsg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -359,6 +372,10 @@ export async function sendWhatsAppMessage(
 
       if (existingErr || !existingMsg) {
         throw new Error(`Failed to fetch duplicate clientSendId record: ${redactWhatsAppError(existingErr?.message || 'Not found', accessToken)}`);
+      }
+      // A retried staff reply that did go out (or may have) still pauses the chat
+      if (['sent', 'delivered', 'read', 'uncertain'].includes(existingMsg.delivery_status)) {
+        await pauseIfStaff();
       }
       return {
         sent: ['sent', 'delivered', 'read'].includes(existingMsg.delivery_status),
@@ -396,6 +413,7 @@ export async function sendWhatsAppMessage(
     } catch (netErr) {
       lastErrorText = redactWhatsAppError(netErr?.message || 'Network timeout / unclear result', accessToken);
       await markUncertainSend(supabase, msgId, conversationId, lastErrorText);
+      await pauseIfStaff();
       return { sent: false, uncertain: true, messageId: msgId, error: lastErrorText };
     }
 
@@ -428,6 +446,7 @@ export async function sendWhatsAppMessage(
           accessToken
         );
         await markUncertainSend(supabase, msgId, conversationId, saveErrText, waMessageId);
+        await pauseIfStaff();
         return { sent: false, uncertain: true, messageId: msgId, waMessageId, error: saveErrText };
       }
 
@@ -449,12 +468,14 @@ export async function sendWhatsAppMessage(
         await supabase.rpc('increment_lead_whatsapp_count', { p_lead_id: conv.lead_id });
       }
 
+      await pauseIfStaff();
       return { sent: true, messageId: msgId, waMessageId, deliveryStatus: finalStatus };
     }
 
     if (response.ok && !parsed?.messages?.[0]?.id) {
       lastErrorText = 'Unclear 200 response from Meta (missing message id)';
       await markUncertainSend(supabase, msgId, conversationId, lastErrorText);
+      await pauseIfStaff();
       return { sent: false, uncertain: true, messageId: msgId, error: lastErrorText };
     }
 
@@ -476,6 +497,7 @@ export async function sendWhatsAppMessage(
     // Every 5xx or unclear non-4xx server error is uncertain -> flag for person, do NOT resend
     if (response.status >= 500 || (response.status !== 400 && response.status !== 401 && response.status !== 403 && response.status !== 404 && !isRateLimit)) {
       await markUncertainSend(supabase, msgId, conversationId, lastErrorText);
+      await pauseIfStaff();
       return { sent: false, uncertain: true, messageId: msgId, error: lastErrorText };
     }
 

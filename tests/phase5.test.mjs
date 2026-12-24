@@ -8,6 +8,7 @@ import { runWhatsAppTick } from '../api/_lib/whatsappTickService.js';
 import { sendPendingFormTemplates } from '../api/_lib/whatsappFormTemplateService.js';
 import { processWhatsAppWebhookPayload } from '../api/_lib/whatsappWebhookService.js';
 import { istDateMinuteToUtcMs } from '../api/_lib/whatsappBookingService.js';
+import { handleWhatsAppSendAction } from '../api/whatsapp-send.js';
 
 function makeMockSheet(name, id, initialRows = [], maxRows = 1000) {
   const data = initialRows.map((r) => r.slice());
@@ -294,6 +295,8 @@ test('Phase 5 Form-Only Template: off by default, ignores older leads, enforces 
 
   // Enable automation + form_template_enabled
   await db.exec(`UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = false, form_template_enabled = true, daily_first_message_limit = 1 WHERE id = 'default'`);
+  // Fixed daytime clock: templates only go out 10 AM to 9 PM IST
+  await db.exec(`UPDATE public.whatsapp_settings SET form_template_enabled_at = '2026-01-15T06:00:00Z'`);
   const enabledAtMs = Date.parse((await sb.from('whatsapp_settings').select('form_template_enabled_at').eq('id', 'default').single()).data.form_template_enabled_at);
 
   const oldLeadIso = new Date(enabledAtMs - 60 * 60 * 1000).toISOString();
@@ -516,6 +519,8 @@ async function setupFormDb({ testMode = false, numbers = [] } = {}) {
     `UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = $1, test_numbers = $2, form_template_enabled = true WHERE id = 'default'`,
     [testMode, numbers]
   );
+  // Fixed daytime clock: templates only go out 10 AM to 9 PM IST
+  await db.exec(`UPDATE public.whatsapp_settings SET form_template_enabled_at = '2026-01-15T06:00:00Z'`);
   const enabledAt = (await db.query(`SELECT form_template_enabled_at AS at FROM public.whatsapp_settings`)).rows[0].at.getTime();
   const nowMs = enabledAt + 20 * 60 * 1000;
   const sent = [];
@@ -672,4 +677,338 @@ test('Phase 5 template: a rejected send is not retried and the normal flow still
   assert.equal((await t.conv('+919800008501')).step, 'new');
   assert.equal((await t.run()).sent, 0);
   assert.equal(t.sent.length, 0);
+});
+
+test('Phase 5 export: the live form headers fill AI use and Experience only', async () => {
+  const { db, sb } = await setupPhase5Db();
+  const answers = {
+    'what_is_your_main_goal_for_the_next_6_months?': 'made-up goal',
+    'how_do_you_currently_use_ai_in_your_work?': 'made-up AI answer',
+    'the_programme_fee_is_₹68,999._which_best_describes_your_readiness?': 'made-up fee answer',
+    'which_option_best_describes_your_current_role_and_professional_experience?': 'made-up role answer'
+  };
+  await db.query(`INSERT INTO public.leads (id, full_name, phone, form_answers) VALUES ('l-h', 'Header Test', '+919800009001', $1)`, [JSON.stringify(answers)]);
+  await db.exec(`INSERT INTO public.whatsapp_conversations (id, phone, lead_id) VALUES ('c-h', '+919800009001', 'l-h')`);
+  const [row] = (await exportWhatsAppLeadsForSheet(sb)).rows;
+  assert.equal(row.aiUse, 'made-up AI answer');
+  assert.equal(row.experience, 'made-up role answer');
+  const filled = Object.values(row).join('|');
+  assert.doesNotMatch(filled, /made-up goal|made-up fee answer/);
+});
+
+// ---- Review fixes -------------------------------------------------------
+
+const T0 = Date.parse('2026-01-15T06:00:00Z'); // 11:30 AM IST
+
+function webhook(sb, from, message, sendOpts, atMs) {
+  return processWhatsAppWebhookPayload(sb, {
+    object: 'whatsapp_business_account',
+    entry: [{ id: 'W', changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: '1049882438210789' },
+      messages: [{ from, timestamp: String(Math.floor(atMs / 1000)), ...message }]
+    } }] }]
+  }, { sendOpts: { ...sendOpts, nowMs: atMs } });
+}
+
+function fakeMeta() {
+  const sent = [];
+  const fetchImpl = async (_u, opts) => {
+    sent.push(JSON.parse(opts.body));
+    return new Response(JSON.stringify({ messages: [{ id: `wamid.x.${sent.length}.${Math.random()}` }] }), { status: 200 });
+  };
+  return { sent, sendOpts: { fetchImpl, accessToken: 'tok', retryDelayMs: 0 } };
+}
+
+const bookedTexts = (sent) => sent.filter((b) => /You're booked/.test(b.text?.body || ''));
+
+async function setupSlotChat() {
+  const { db, sb } = await setupPhase5Db();
+  await db.exec(`
+    UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = false;
+    INSERT INTO public.leads (id, full_name, phone) VALUES ('l-s', 'Slot Test', '+919800009101');
+    INSERT INTO public.whatsapp_conversations (id, phone, lead_id, step, step_version, automation_status, last_incoming_at)
+    VALUES ('c-s', '+919800009101', 'l-s', 'step3a', 2, 'active', '${new Date(T0).toISOString()}');
+  `);
+  const slot = new Date(istDateMinuteToUtcMs(2026, 0, 16, 11 * 60)).toISOString();
+  const tapSlot = (client, meta, id) => webhook(client, '919800009101', {
+    id, type: 'interactive',
+    interactive: { type: 'list_reply', list_reply: { id: `step3a:slot:${slot}`, title: '11:00 AM IST' } }
+  }, meta.sendOpts, T0);
+  return { db, sb, tapSlot };
+}
+
+test('Fix 1: two taps at the same moment send one booking confirmation', async () => {
+  const { sb, tapSlot, db } = await setupSlotChat();
+  const meta = fakeMeta();
+  await Promise.all([tapSlot(sb, meta, 'w.tap.1'), tapSlot(sb, meta, 'w.tap.2')]);
+  assert.equal(bookedTexts(meta.sent).length, 1);
+  assert.equal((await db.query(`SELECT count(*)::int AS n FROM public.call_bookings`)).rows[0].n, 1);
+});
+
+for (const [when, isCrashPoint] of [
+  ['before the chat is updated', (table, obj) => table === 'whatsapp_conversations' && obj.step === 'booked'],
+  ['after the chat is marked booked', (table, obj) => table === 'whatsapp_messages' && 'flow_client_send_id' in obj]
+]) {
+  test(`Fix 1: a crash ${when}, then a retry, sends exactly one confirmation`, async () => {
+    const { sb, tapSlot } = await setupSlotChat();
+    const meta = fakeMeta();
+    let crashed = false;
+    const flaky = {
+      rpc: sb.rpc,
+      from: (table) => {
+        const builder = sb.from(table);
+        const update = builder.update;
+        builder.update = (obj) => {
+          if (!crashed && isCrashPoint(table, obj)) { crashed = true; throw new Error('simulated crash'); }
+          return update(obj);
+        };
+        return builder;
+      }
+    };
+    await assert.rejects(() => tapSlot(flaky, meta, 'w.crash'), /simulated crash/);
+    await tapSlot(sb, meta, 'w.crash');
+    await tapSlot(sb, meta, 'w.crash');
+    await tapSlot(sb, meta, 'w.tap.again');
+    assert.equal(bookedTexts(meta.sent).length, 1);
+  });
+}
+
+test('Fix 2: a staff reply pauses automation until a person resumes it', async () => {
+  const { db, sb } = await setupPhase5Db();
+  await db.exec(`UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = false`);
+  const meta = fakeMeta();
+  const admin = { role: 'admin', displayName: 'Maaz', user: { email: 'admin@example.test' } };
+  const prevFetch = globalThis.fetch;
+  const prevToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  globalThis.fetch = meta.sendOpts.fetchImpl;
+  process.env.WHATSAPP_ACCESS_TOKEN = 'tok';
+  try {
+    const from = '919800009201';
+    const now = Date.now();
+    const status = async () => (await db.query(`SELECT id, automation_status, step FROM public.whatsapp_conversations`)).rows[0];
+    await webhook(sb, from, { id: 'w.hi', type: 'text', text: { body: 'Hi' } }, meta.sendOpts, now);
+    assert.equal(meta.sent.length, 1); // question 1
+    assert.equal((await status()).automation_status, 'active'); // automatic messages never pause
+
+    const { id } = await status();
+    await handleWhatsAppSendAction(sb, admin, { action: 'send_reply', conversationId: id, textBody: 'A person here' });
+    assert.equal((await status()).automation_status, 'paused');
+
+    const tap = (wamid) => webhook(sb, from, {
+      id: wamid, type: 'interactive',
+      interactive: { type: 'button_reply', button_reply: { id: 'step1:this_month', title: 'This month' } }
+    }, meta.sendOpts, now + 60_000);
+    await tap('w.tap.paused');
+    assert.equal(meta.sent.length, 2);
+
+    await handleWhatsAppSendAction(sb, admin, { action: 'resume', conversationId: id });
+    await tap('w.tap.resumed');
+    assert.equal(meta.sent.length, 3);
+    assert.equal((await status()).step, 'step2');
+
+    // Stopped or completed chats are not reopened as "paused"
+    for (const closed of ['completed', 'stopped']) {
+      await db.query(`UPDATE public.whatsapp_conversations SET automation_status = $1`, [closed]);
+      await handleWhatsAppSendAction(sb, admin, { action: 'send_reply', conversationId: id, textBody: 'Follow up' });
+      assert.equal((await status()).automation_status, closed);
+    }
+
+    // A rejected reply does not pause; an uncertain one does
+    await db.exec(`UPDATE public.whatsapp_conversations SET automation_status = 'active'`);
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'bad' } }), { status: 400 });
+    await handleWhatsAppSendAction(sb, admin, { action: 'send_reply', conversationId: id, textBody: 'Rejected' });
+    assert.equal((await status()).automation_status, 'active');
+    globalThis.fetch = async () => { throw new Error('timeout'); };
+    await handleWhatsAppSendAction(sb, admin, { action: 'send_reply', conversationId: id, textBody: 'Unsure' });
+    assert.equal((await status()).automation_status, 'paused');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.WHATSAPP_ACCESS_TOKEN;
+    else process.env.WHATSAPP_ACCESS_TOKEN = prevToken;
+  }
+});
+
+test('Fix 3: admin can manage calls, sales cannot, and a failed reschedule keeps the booking', async () => {
+  const { db, sb } = await setupPhase5Db();
+  await db.exec(`
+    INSERT INTO public.leados_access_roster (email, role, assigned_salesperson) VALUES
+      ('admin@example.test', 'admin', NULL), ('sales@example.test', 'sales', 'Yameen') ON CONFLICT (email) DO NOTHING;
+    INSERT INTO public.leads (id, full_name, phone) VALUES ('l-c', 'Call Test', '+919800009301');
+  `);
+  const client = {
+    ...sb,
+    auth: { getUser: async (token) => ({ data: { user: { email: `${token}@example.test`, email_confirmed_at: '2026-01-01' } } }) }
+  };
+  const act = (who, body) => handleWhatsAppSendAction(client, { accessToken: who, role: who }, body);
+  const day = (h) => new Date(Date.now() + 2 * 86400_000 + h * 3600_000).toISOString();
+  const row = async (id) => (await db.query(`SELECT * FROM public.call_bookings WHERE id = $1`, [id])).rows[0];
+  const lead = async () => (await db.query(`SELECT next_step_at, next_step_type FROM public.leads`)).rows[0];
+
+  await db.exec(`INSERT INTO public.call_bookings (id, lead_id, call_owner, slot_start, slot_end, status)
+    VALUES ('bk-1', 'l-c', 'Maaz', '${day(0)}', '${day(0.5)}', 'booked')`);
+  await db.query(`UPDATE public.leads SET next_step_at = $1, next_step_type = 'Call with Maaz'`, [day(0)]);
+
+  for (const body of [
+    { action: 'booking_block', slotStart: day(5), slotEnd: day(6) },
+    { action: 'booking_reschedule', bookingId: 'bk-1', newSlotStart: day(8), newSlotEnd: day(8.5) },
+    { action: 'booking_cancel', bookingId: 'bk-1' },
+    { action: 'booking_outcome', bookingId: 'bk-1', outcome: 'completed' }
+  ]) {
+    await assert.rejects(() => act('sales', body), (e) => e.statusCode === 403);
+  }
+
+  const { booking: block } = await act('admin', { action: 'booking_block', slotStart: day(5), slotEnd: day(6) });
+  assert.equal(block.status, 'blocked');
+
+  // Taken time and past time are refused clearly, original booking untouched
+  for (const [from, to] of [[day(5), day(5.5)], [day(-100), day(-99.5)]]) {
+    await assert.rejects(
+      () => act('admin', { action: 'booking_reschedule', bookingId: 'bk-1', newSlotStart: from, newSlotEnd: to }),
+      (e) => e.statusCode === 409 && /not available/i.test(e.message)
+    );
+    assert.equal((await row('bk-1')).status, 'booked');
+  }
+
+  const { booking: moved } = await act('admin', { action: 'booking_reschedule', bookingId: 'bk-1', newSlotStart: day(8), newSlotEnd: day(8.5) });
+  assert.equal((await row('bk-1')).status, 'cancelled');
+  assert.equal((await lead()).next_step_at.getTime(), (await row(moved.id)).slot_start.getTime());
+
+  // An old booking can't be rescheduled or closed a second time
+  await assert.rejects(() => act('admin', { action: 'booking_cancel', bookingId: 'bk-1' }), (e) => e.statusCode === 409);
+
+  await act('admin', { action: 'booking_cancel', bookingId: moved.id });
+  assert.equal((await row(moved.id)).status, 'cancelled');
+  assert.equal((await lead()).next_step_at, null);
+
+  await act('admin', { action: 'booking_cancel', bookingId: block.id }); // remove the block
+  assert.equal((await row(block.id)).status, 'cancelled');
+
+  for (const [id, outcome] of [['bk-done', 'completed'], ['bk-miss', 'missed']]) {
+    await db.exec(`INSERT INTO public.call_bookings (id, call_owner, slot_start, slot_end, status)
+      VALUES ('${id}', 'Maaz', '${day(id === 'bk-done' ? 10 : 12)}', '${day(id === 'bk-done' ? 10.5 : 12.5)}', 'booked')`);
+    await act('admin', { action: 'booking_outcome', bookingId: id, outcome });
+    assert.equal((await row(id)).status, outcome);
+  }
+});
+
+test('Fix 3: the calls view lists upcoming, unmarked and blocked times in IST with names', async () => {
+  const { buildCallLists, istInputToIso } = await import('../src/services/whatsappAdmin.ts');
+  assert.equal(istInputToIso('2026-01-16T11:00'), '2026-01-16T05:30:00.000Z');
+  assert.equal(istInputToIso(''), '');
+  const at = (h) => new Date(T0 + h * 3600_000).toISOString();
+  const b = (id, status, h, lead_id = 'l1') => ({ id, status, lead_id, slot_start: at(h), slot_end: at(h + 0.5) });
+  const lists = buildCallLists(
+    [b('later', 'booked', 30), b('soon', 'booked', 2), b('past', 'booked', -5), b('gone', 'cancelled', 3),
+     b('block', 'blocked', 4, null), b('oldblock', 'blocked', -9, null), b('done', 'completed', -2)],
+    [{ id: 'l1', full_name: 'Call Test' }],
+    T0
+  );
+  assert.deepEqual(lists.upcoming.map((c) => c.id), ['soon', 'block', 'later']);
+  assert.deepEqual(lists.needsOutcome.map((c) => c.id), ['past']);
+  assert.equal(lists.upcoming[0].leadName, 'Call Test');
+});
+
+test('Fix 4: the form template only goes out from 10 AM to before 9 PM IST', async () => {
+  const t = await setupFormDb();
+  const ist = (day, h, m = 0) => istDateMinuteToUtcMs(2026, 0, day, h * 60 + m);
+  const runAt = (ms) => sendPendingFormTemplates(t.sb, { nowMs: ms, sendOpts: { ...t.sendOpts, nowMs: ms } });
+  await t.addLead('n-night', '+919800009401', { date_captured: new Date(ist(16, 2)).toISOString() });
+
+  await runAt(ist(16, 2, 15));
+  await runAt(ist(16, 9, 59));
+  assert.equal(t.sent.length, 0);
+  assert.equal(await t.conv('+919800009401'), undefined); // nothing created while waiting
+  await runAt(ist(16, 10));
+  await runAt(ist(16, 10, 5));
+  assert.equal(t.sent.length, 1);
+
+  await t.addLead('n-evening', '+919800009402', { date_captured: new Date(ist(16, 20)).toISOString() });
+  await runAt(ist(16, 21));
+  assert.equal(t.sent.length, 1);
+  await runAt(ist(16, 20, 59));
+  assert.equal(t.sent.length, 2);
+
+  // Someone who writes to us while waiting gets no template
+  await t.addLead('n-wrote', '+919800009403', { date_captured: new Date(ist(17, 2)).toISOString() });
+  await webhook(t.sb, '919800009403', { id: 'w.8am', type: 'text', text: { body: 'Hi' } }, t.sendOpts, ist(17, 8));
+  await runAt(ist(17, 10));
+  assert.equal(t.sent.filter((m) => m.type === 'template' && m.to === '919800009403').length, 0);
+
+  // Still nothing after 24 hours
+  await t.addLead('n-stale', '+919800009404', { date_captured: new Date(ist(17, 21, 30)).toISOString() });
+  const before = t.sent.length;
+  await runAt(ist(18, 21, 45));
+  await runAt(ist(19, 10));
+  assert.equal(t.sent.length, before);
+});
+
+test('Fix 5: only an admin can switch the form template, and other saves leave it alone', async () => {
+  const { db } = await setupPhase5Db();
+  const { buildSettingsFormPatch, FORM_TEMPLATE_CONFIRM_TEXT } = await import('../src/services/whatsappAdmin.ts');
+  assert.match(FORM_TEMPLATE_CONFIRM_TEXT, /approved by Meta/);
+  assert.match(FORM_TEMPLATE_CONFIRM_TEXT, /paid/i);
+  await db.exec(`
+    INSERT INTO auth.users VALUES
+      ('11111111-1111-1111-1111-111111111111', 'admin@example.test', now()),
+      ('22222222-2222-2222-2222-222222222222', 'sales@example.test', now());
+    INSERT INTO public.leados_access_roster (email, role, assigned_salesperson) VALUES
+      ('admin@example.test', 'admin', NULL), ('sales@example.test', 'sales', 'Yameen') ON CONFLICT (email) DO NOTHING;
+    UPDATE public.whatsapp_settings SET automation_enabled = true;
+  `);
+  const settings = async () => (await db.query(`SELECT * FROM public.whatsapp_settings`)).rows[0];
+  assert.equal((await settings()).form_template_enabled, false);
+  const updateAs = async (uid, patch) => {
+    const keys = Object.keys(patch);
+    await db.exec(`SELECT set_config('request.jwt.claim.sub', '${uid}', false); SET ROLE authenticated;`);
+    try {
+      return (await db.query(
+        `UPDATE public.whatsapp_settings SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(', ')} WHERE id = 'default' RETURNING id`,
+        Object.values(patch)
+      )).rows.length;
+    } finally {
+      await db.exec(`RESET ROLE`);
+    }
+  };
+  const admin = '11111111-1111-1111-1111-111111111111';
+  const sales = '22222222-2222-2222-2222-222222222222';
+
+  assert.equal(await updateAs(sales, { form_template_enabled: true }), 0);
+  assert.equal(await updateAs(admin, { form_template_enabled: true }), 1);
+  const on = await settings();
+  assert.ok(on.form_template_enabled && on.form_template_enabled_at);
+
+  const patch = buildSettingsFormPatch({ ...on, curriculum_link: 'https://example.test/c' }, '+919800009500');
+  assert.ok(!('form_template_enabled' in patch) && !('form_template_enabled_at' in patch));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await updateAs(admin, patch), 1);
+  const after = await settings();
+  assert.equal(after.form_template_enabled, true);
+  assert.equal(after.form_template_enabled_at.getTime(), on.form_template_enabled_at.getTime());
+
+  assert.equal(await updateAs(admin, { form_template_enabled: false }), 1);
+  assert.equal((await settings()).form_template_enabled, false);
+
+  const screen = fs.readFileSync('src/components/WhatsAppAdminSettings.tsx', 'utf8');
+  assert.match(screen, /form_template_enabled/);
+  assert.match(screen, /form_template_name/);
+});
+
+test("Fix 6: a 'Stop promotions' button tap opts out; a sentence with 'stop' does not", async () => {
+  const { db, sb } = await setupPhase5Db();
+  await db.exec(`UPDATE public.whatsapp_settings SET automation_enabled = true, test_mode = false`);
+  const meta = fakeMeta();
+  const optedOut = async (phone) =>
+    (await db.query(`SELECT opted_out FROM public.whatsapp_conversations WHERE phone = $1`, [phone])).rows[0].opted_out;
+  const button = (id, text) => ({ id, type: 'button', button: { text, payload: text } });
+
+  await webhook(sb, '919800009601', button('w.stop', '  STOP   Promotions '), meta.sendOpts, T0);
+  assert.equal(await optedOut('+919800009601'), true);
+  assert.equal(meta.sent.length, 1); // only the existing opt-out confirmation
+  await webhook(sb, '919800009601', { id: 'w.after', type: 'text', text: { body: 'Hello' } }, meta.sendOpts, T0 + 60_000);
+  assert.equal(meta.sent.length, 1);
+
+  const sentence = "Please don't stop the program updates";
+  await webhook(sb, '919800009602', { id: 'w.s1', type: 'text', text: { body: sentence } }, meta.sendOpts, T0);
+  await webhook(sb, '919800009602', button('w.s2', sentence), meta.sendOpts, T0 + 60_000);
+  assert.equal(await optedOut('+919800009602'), false);
 });
