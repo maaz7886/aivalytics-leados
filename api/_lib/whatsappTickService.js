@@ -5,8 +5,14 @@
 import crypto from 'node:crypto';
 import { PHASE3_TEXT } from './whatsappMessages.js';
 import { toIstParts } from './whatsappBookingService.js';
-import { isWithin24HourWindow, normalizeWhatsAppPhone, sendWhatsAppMessage } from './whatsappSender.js';
+import {
+  isWithin24HourWindow,
+  normalizeWhatsAppPhone,
+  redactWhatsAppError,
+  sendWhatsAppMessage
+} from './whatsappSender.js';
 import { cleanupOldPendingStatuses, retryFailedWhatsAppEvents } from './whatsappWebhookService.js';
+import { sendPendingFormTemplates } from './whatsappFormTemplateService.js';
 
 const ACTIVE_QUESTION_STEPS = new Set([
   'step1',
@@ -72,6 +78,7 @@ export async function runWhatsAppTick(
     skipped: false,
     retriedEvents: null,
     cleanedPendingStatuses: 0,
+    formTemplatesSent: 0,
     remindersSent: 0,
     remindersSkippedToTask: 0,
     escalatedTasks: 0
@@ -86,6 +93,20 @@ export async function runWhatsAppTick(
 
     // 2. Clean up pending statuses older than 7 days
     summary.cleanedPendingStatuses = await cleanupOldPendingStatuses(supabase);
+
+    // 2b. Send 10-minute form-only templates (when form_template_enabled = true)
+    // A failure here sends nothing and must not stop the reminders below
+    try {
+      const formTplRes = await sendPendingFormTemplates(supabase, {
+        nowMs,
+        batchSize,
+        sendOpts: { ...sendOpts, nowMs }
+      });
+      summary.formTemplatesSent = formTplRes?.sent || 0;
+    } catch (formErr) {
+      summary.formTemplateError = redactWhatsAppError(formErr?.message || 'Form template step failed');
+      console.error('[whatsapp-tick] form template:', summary.formTemplateError);
+    }
 
     // 3. Load settings & exclusions
     const { data: settings } = await supabase

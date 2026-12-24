@@ -28,6 +28,52 @@ var MAX_RETRY_ATTEMPTS = RETRY_DELAYS_MINUTES.length;
 var BATCH_LIMIT = 30;
 var MAX_FETCHES_PER_RUN = 35;
 var MAX_RUN_DURATION_MS = 240000; // 4 minutes (safely under 6-minute Apps Script limit)
+var WHATSAPP_LEADS_TAB_NAME = 'WhatsApp leads';
+var WHATSAPP_LEADS_HEADERS = [
+  'Lead ID',
+  'Name',
+  'Phone',
+  'Start time',
+  'Payment choice',
+  'Experience',
+  'AI use',
+  'Call slot (IST)',
+  'Status',
+  'Assigned to',
+  'Last message at',
+  'Updated at'
+];
+
+// Matches by tab name, and by header row so a renamed export tab is still excluded
+function isExcludedOutboundTab_(sheet) {
+  var name = String(sheet && sheet.getName ? sheet.getName() : '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (name === WHATSAPP_LEADS_TAB_NAME.toLowerCase()) return true;
+  try {
+    if (!sheet.getLastRow() || !sheet.getLastColumn()) return false;
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function (h) {
+      return String(h).trim().toLowerCase();
+    });
+    return ['lead id', 'payment choice', 'call slot (ist)'].every(function (h) {
+      return headers.indexOf(h) !== -1;
+    });
+  } catch (err) {
+    return false;
+  }
+}
+
+function sanitizeSheetCell_(val) {
+  var str = val === null || val === undefined ? '' : String(val);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return "'" + str;
+  }
+  return str;
+}
+
+function formatSheetPhoneText_(phone) {
+  var str = String(phone || '').trim();
+  if (!str) return '';
+  return "'" + str;
+}
 
 function getLeadOSApiKey_(props) {
   return (
@@ -72,7 +118,11 @@ function getConfiguredTabs_(spreadsheet, props) {
       }
     }
     if (found) {
-      matched.push(found);
+      if (isExcludedOutboundTab_(found)) {
+        Logger.log('Skipping excluded outbound tab "' + found.getName() + '" (' + targetId + ') to prevent sync loop.');
+      } else {
+        matched.push(found);
+      }
     } else {
       missing.push(targetId);
     }
@@ -405,6 +455,19 @@ function previewLeadOSSync() {
   }
 
   sheets.forEach(function (sheet) {
+    if (isExcludedOutboundTab_(sheet)) {
+      var excludedInfo = {
+        name: sheet.getName(),
+        id: String(sheet.getSheetId()),
+        newRows: 0,
+        readyRetryRows: 0,
+        wouldSendNow: 0,
+        excluded: true
+      };
+      summary.push(excludedInfo);
+      Logger.log('[Preview] Tab "' + excludedInfo.name + '" (ID: ' + excludedInfo.id + '): EXCLUDED outbound WhatsApp leads tab (0 rows sent)');
+      return;
+    }
     var cursorRow = parseInt(props.getProperty(getCursorKey_(sheet.getSheetId())) || '0', 10) || 0;
     var collected = collectTabCandidates_(sheet, nowMs, false, cursorRow);
     var totalReady = collected.newCandidates.length + collected.retryCandidates.length;
@@ -475,12 +538,135 @@ function syncLeadsToLeadOS() {
         Logger.log('LeadOS sync failed for tab ' + sheets[s].getName() + ' (' + sheets[s].getSheetId() + '): ' + err.message);
       }
     }
+
+    // The export runs after the import, and its failures stay in the export
+    if (Date.now() - runStartMs < MAX_RUN_DURATION_MS) {
+      try {
+        syncWhatsAppLeadsTab_(spreadsheet, apiUrl, apiKey, props, fetchBudget);
+      } catch (waErr) {
+        Logger.log('WhatsApp leads tab sync failed: ' + waErr.message);
+      }
+    }
   } finally {
     lock.releaseLock();
   }
 }
 
+function syncWhatsAppLeadsToSheet() {
+  var props = PropertiesService.getScriptProperties();
+  var apiUrl = props.getProperty('LEADOS_API_URL') || DEFAULT_API_URL;
+  var apiKey = getLeadOSApiKey_(props);
+  if (!apiKey) throw new Error('Set LEADOS_API_KEY (or LEADOS_SYNC_API_KEY) in Script Properties.');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    Logger.log('A sync is already running. Try again in a minute.');
+    return 0;
+  }
+  try {
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    return syncWhatsAppLeadsTab_(spreadsheet, apiUrl, apiKey, props, { count: 0 });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function syncWhatsAppLeadsTab_(spreadsheet, apiUrl, apiKey, props, fetchBudget) {
+  var budget = fetchBudget || { count: 0 };
+  if (budget.count >= MAX_FETCHES_PER_RUN) return 0;
+
+  var sheet = spreadsheet.getSheetByName(WHATSAPP_LEADS_TAB_NAME);
+  // A missing or emptied tab is refilled from the start
+  var since = sheet && sheet.getLastRow() > 0 ? (props.getProperty('LEADOS_WA_LEADS_CURSOR') || '').trim() : '';
+  var sep = apiUrl.indexOf('?') === -1 ? '?' : '&';
+  var url = apiUrl + sep + 'mode=whatsapp_leads' + (since ? '&since=' + encodeURIComponent(since) : '');
+
+  budget.count += 1;
+  var response = UrlFetchApp.fetch(url, {
+    method: 'get',
+    headers: { 'x-api-key': apiKey },
+    muteHttpExceptions: true
+  });
+
+  if (response.getResponseCode() !== 200) {
+    throw new Error('HTTP ' + response.getResponseCode() + ': ' + String(response.getContentText() || '').slice(0, 200));
+  }
+
+  var parsed = JSON.parse(response.getContentText() || '{}');
+  var rows = parsed.rows || [];
+  if (rows.length === 0) return 0;
+
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(WHATSAPP_LEADS_TAB_NAME);
+  }
+
+  var existingLastRow = sheet.getLastRow();
+  if (existingLastRow === 0) {
+    sheet.getRange(1, 1, 1, WHATSAPP_LEADS_HEADERS.length).setValues([WHATSAPP_LEADS_HEADERS]);
+    existingLastRow = 1;
+  } else if (String(sheet.getRange(1, 1, 1, 1).getValues()[0][0]).trim() !== WHATSAPP_LEADS_HEADERS[0]) {
+    throw new Error('The "' + WHATSAPP_LEADS_TAB_NAME + '" tab has other data in it. Rename that tab; nothing was written.');
+  }
+
+  // A sheet has a fixed number of rows; add enough for any new leads first
+  var neededRows = existingLastRow + rows.length;
+  if (neededRows > sheet.getMaxRows()) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows());
+  }
+
+  // Build Lead ID -> 1-based row index map for in-place updates
+  var rowIndexByLeadId = {};
+  if (existingLastRow > 1) {
+    var idValues = sheet.getRange(2, 1, existingLastRow - 1, 1).getValues();
+    for (var i = 0; i < idValues.length; i++) {
+      var idStr = String(idValues[i][0] || '').trim();
+      if (idStr) rowIndexByLeadId[idStr] = i + 2;
+    }
+  }
+
+  var nextAppendRow = existingLastRow + 1;
+  for (var r = 0; r < rows.length; r++) {
+    var item = rows[r];
+    var leadId = String(item.leadId || '').trim();
+    if (!leadId) continue;
+
+    var rowValues = [
+      sanitizeSheetCell_(leadId),
+      sanitizeSheetCell_(item.name),
+      formatSheetPhoneText_(item.phone),
+      sanitizeSheetCell_(item.startTime),
+      sanitizeSheetCell_(item.paymentChoice),
+      sanitizeSheetCell_(item.experience),
+      sanitizeSheetCell_(item.aiUse),
+      sanitizeSheetCell_(item.callSlotIst),
+      sanitizeSheetCell_(item.status),
+      sanitizeSheetCell_(item.assignedTo),
+      sanitizeSheetCell_(item.lastMessageAt),
+      sanitizeSheetCell_(item.updatedAt)
+    ];
+
+    var targetRow = rowIndexByLeadId[leadId];
+    if (targetRow) {
+      sheet.getRange(targetRow, 1, 1, rowValues.length).setValues([rowValues]);
+    } else {
+      sheet.getRange(nextAppendRow, 1, 1, rowValues.length).setValues([rowValues]);
+      rowIndexByLeadId[leadId] = nextAppendRow;
+      nextAppendRow++;
+    }
+  }
+
+  // Make sure the rows are really written before moving the cursor
+  SpreadsheetApp.flush();
+  if (parsed.syncCursor) {
+    props.setProperty('LEADOS_WA_LEADS_CURSOR', String(parsed.syncCursor));
+  }
+  return rows.length;
+}
+
 function syncLeadOSTab(sheet, apiUrl, apiKey, props, runStartMs, fetchBudget) {
+  if (isExcludedOutboundTab_(sheet)) {
+    Logger.log('Skipping excluded tab "' + sheet.getName() + '" to prevent loop.');
+    return;
+  }
   var nowDate = new Date();
   var nowMs = nowDate.getTime();
   var nowIso = nowDate.toISOString();

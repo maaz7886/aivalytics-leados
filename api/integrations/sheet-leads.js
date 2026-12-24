@@ -81,6 +81,132 @@ function pickField(row, keys) {
   return '';
 }
 
+function formatIstForSheet(isoStr) {
+  if (!isoStr) return '';
+  const ms = Date.parse(isoStr);
+  if (!Number.isFinite(ms)) return '';
+  return (
+    new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    }).format(new Date(ms)) + ' IST'
+  );
+}
+
+function pickAnswer(answersObj, matches) {
+  for (const [k, v] of Object.entries(answersObj)) {
+    const words = k.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+    if (matches(words) && v !== undefined && v !== null && String(v).trim() !== '') {
+      return String(v).trim();
+    }
+  }
+  return '';
+}
+
+const isExperienceQuestion = (words) => words.includes('experience');
+const isAiUseQuestion = (words) => /\bai\b/.test(words) && /\b(use|used|using|usage|tools?)\b/.test(words);
+
+const SHEET_PAGE_SIZE = 200;
+
+// Cursor format: "<changed_at>|<conversation id>"
+function parseSheetCursor(cursor) {
+  const [at = '', id = ''] = String(cursor || '').split('|');
+  return /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? { at, id } : { at: null, id: '' };
+}
+
+export async function exportWhatsAppLeadsForSheet(supabase, cursor = '') {
+  const since = parseSheetCursor(cursor);
+  const { data: changes, error: changeErr } = await supabase.rpc('whatsapp_sheet_changes', {
+    p_since: since.at,
+    p_after_id: since.id,
+    p_limit: SHEET_PAGE_SIZE
+  });
+  if (changeErr) {
+    throw new Error(`Failed to load changed WhatsApp rows: ${changeErr.message}`);
+  }
+  if (!changes || changes.length === 0) {
+    return { rows: [], syncCursor: since.at ? String(cursor) : '', count: 0 };
+  }
+
+  const convIds = changes.map((c) => c.conversation_id);
+  const { data: convs, error: convErr } = await supabase
+    .from('whatsapp_conversations')
+    .select('*')
+    .in('id', convIds);
+  if (convErr) {
+    throw new Error(`Failed to load whatsapp_conversations: ${convErr.message}`);
+  }
+  const convMap = new Map((convs || []).map((c) => [c.id, c]));
+  const leadIds = Array.from(new Set((convs || []).map((c) => c.lead_id).filter(Boolean)));
+
+  const [leadsRes, bookingsRes] = await Promise.all([
+    supabase.from('leads').select('id, full_name, phone, answers, form_answers, assigned_salesperson').in('id', leadIds),
+    supabase.from('call_bookings').select('conversation_id, slot_start, status, created_at').in('conversation_id', convIds).order('created_at', { ascending: false })
+  ]);
+
+  if (leadsRes.error) throw new Error(`Failed to load leads: ${leadsRes.error.message}`);
+  if (bookingsRes.error) throw new Error(`Failed to load call_bookings: ${bookingsRes.error.message}`);
+
+  const leadMap = new Map((leadsRes.data || []).map((l) => [l.id, l]));
+
+  // Newest booking that still stands (cancelled ones must not show as a call slot)
+  const bookingMap = new Map();
+  for (const b of bookingsRes.data || []) {
+    if (['booked', 'completed', 'missed'].includes(b.status) && !bookingMap.has(b.conversation_id)) {
+      bookingMap.set(b.conversation_id, b);
+    }
+  }
+  const bookingStatus = { booked: 'booked', completed: 'call completed', missed: 'call missed' };
+
+  const rows = changes
+    .map((change) => convMap.get(change.conversation_id))
+    .filter((c) => c && c.lead_id)
+    .map((c) => {
+      const l = leadMap.get(c.lead_id) || {};
+      const bk = bookingMap.get(c.id);
+      const formAns = { ...(l.answers || {}), ...(l.form_answers || {}) };
+      const waAns = c.answers || {};
+      const lastMsgMs = Math.max(
+        ...[c.last_incoming_at, c.last_outgoing_at].map((t) => (t ? new Date(t).getTime() : 0))
+      );
+
+      let status = c.automation_status || 'active';
+      if (c.opted_out) status = 'stopped';
+      else if (bk) status = bookingStatus[bk.status];
+      else if (c.booking_id) status = 'call cancelled';
+      else if (c.needs_review) status = 'needs review';
+
+      return {
+        leadId: c.lead_id,
+        name: l.full_name || c.contact_name || '',
+        phone: c.phone || l.phone || '',
+        startTime: waAns.start_timeline || '',
+        paymentChoice: waAns.payment_preference || '',
+        experience: pickAnswer(formAns, isExperienceQuestion),
+        aiUse: pickAnswer(formAns, isAiUseQuestion),
+        callSlotIst: bk ? formatIstForSheet(bk.slot_start) : '',
+        status,
+        assignedTo: c.assignee || l.assigned_salesperson || '',
+        lastMessageAt: lastMsgMs ? new Date(lastMsgMs).toISOString() : '',
+        updatedAt: c.updated_at ? new Date(c.updated_at).toISOString() : ''
+      };
+    });
+
+  // Don't move past the last two minutes: a slow write could still land there
+  const last = changes[changes.length - 1];
+  const syncCursor =
+    last.changed_at < last.safe_before
+      ? `${last.changed_at}|${last.conversation_id}`
+      : `${last.safe_before}|`;
+
+  return { rows, syncCursor, count: rows.length };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Vary', 'Origin');
@@ -100,8 +226,26 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
-  // Health-check / Status GET
+  // Health-check / Status GET OR WhatsApp leads export GET
   if (req.method === 'GET') {
+    const mode = String(req.query?.mode || '').trim();
+    if (mode === 'whatsapp_leads') {
+      if (!process.env.LEADOS_SYNC_API_KEY || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        return res.status(503).json({ error: 'WhatsApp leads export is unavailable.' });
+      }
+      if (!hasValidApiKey(req.headers['x-api-key'])) {
+        return res.status(401).json({ error: 'Invalid or missing x-api-key header.' });
+      }
+      try {
+        const supabase = createClient(SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+        const since = String(req.query?.since || '').trim();
+        const result = await exportWhatsAppLeadsForSheet(supabase, since);
+        return res.status(200).json(result);
+      } catch (err) {
+        return res.status(500).json({ error: redactSyncErrorMessage(err?.message) || 'Export failed' });
+      }
+    }
+
     return res.status(200).json({
       status: 'active',
       service: 'LeadOS Google Sheet Real-time Ingestion API',

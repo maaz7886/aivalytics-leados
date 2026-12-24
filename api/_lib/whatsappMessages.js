@@ -162,5 +162,8 @@ export const PHASE3_TEXT = {
   SLOT_TAKEN_APOLOGY:
     'Sorry, that slot was just taken. Please pick another time below (all times in IST).',
   NO_SLOTS_AVAILABLE:
-    "Thanks! Our call slots are currently full. Our team will message you here with a time shortly."
+    "Thanks! Our call slots are currently full. Our team will message you here with a time shortly.",
+  FORM_TEMPLATE_BODY:
+    'Hi {{1}}, thanks for applying to the AIValytics AI-Native PM Program. When would you like to start?',
+  FORM_TEMPLATE_BUTTONS: ['This month', 'In 1–3 months', 'Just exploring']
 };

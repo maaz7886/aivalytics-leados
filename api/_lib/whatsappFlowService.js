@@ -42,7 +42,7 @@ function detectFreeLearningLead(lead) {
   return false;
 }
 
-function extractFormReuseAnswers(lead) {
+export function extractFormReuseAnswers(lead) {
   const combined = { ...(lead?.answers || {}), ...(lead?.form_answers || {}) };
   const reused = {};
   for (const [k, v] of Object.entries(combined)) {
@@ -57,16 +57,16 @@ function extractFormReuseAnswers(lead) {
 }
 
 function parseStep1Choice(msg, textBody) {
-  const btnId = msg?.interactive?.button_reply?.id || '';
+  const btnId = msg?.interactive?.button_reply?.id || msg?.button?.payload || '';
   if (btnId.startsWith('step1:')) {
     const val = btnId.slice('step1:'.length);
     if (val === 'this_month') return { valid: true, key: 'this_month', label: 'This month' };
     if (val === '1_3_months') return { valid: true, key: '1_3_months', label: 'In 1–3 months' };
     if (val === 'just_exploring') return { valid: true, key: 'just_exploring', label: 'Just exploring' };
   }
-  if (btnId) return { valid: false, staleButton: true };
+  if (msg?.interactive?.button_reply?.id) return { valid: false, staleButton: true };
 
-  const t = String(textBody || '').trim().toLowerCase();
+  const t = String(msg?.button?.text || textBody || '').trim().toLowerCase();
   if (t === 'this month') return { valid: true, key: 'this_month', label: 'This month' };
   if (t === 'in 1-3 months' || t === 'in 1–3 months' || t === '1-3 months' || t === '1–3 months') {
     return { valid: true, key: '1_3_months', label: 'In 1–3 months' };
@@ -478,6 +478,11 @@ export async function handleInboundPhase3Flow(
   }
 
   const interactiveId = parseAnyInteractiveId(msg);
+
+  // A second tap on the form template's buttons after question 1 is already answered
+  if (messageType === 'button' && conv.step !== 'step1' && parseStep1Choice(msg, textBody).valid) {
+    return { action: 'ignored_stale_button' };
+  }
 
   // 7. STEP = 'step1'
   if (conv.step === 'step1') {
