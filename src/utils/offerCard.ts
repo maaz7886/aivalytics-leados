@@ -21,15 +21,41 @@ export const SEATS_PER_BATCH = 30;
 export const AI_PM_BOOKING_AMOUNT = 8999;
 export const DEFAULT_BATCH: OfferBatch = { startDate: '9 January 2027', seatsLeft: '15' };
 
-/** Only what the lead record really holds; anything unknown stays blank and is left off the card. */
+// Meta form answers arrive as codes such as project_/_program_management
+const readable = (value: string) => {
+  const text = value.trim();
+  if (!text.includes('_')) return text;
+  const spaced = text.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+};
+
+/** Only what the lead told us; unknown and filled-in default values are left off the card. */
 export function offerCardDetails(lead: Partial<Lead>): OfferCardDetails {
+  const role = (lead.currentRole || '').trim();
+  const goal = (lead.primaryGoal || '').trim();
+  // Imports fill these in when the file has nothing, so they are not the lead's own words
+  const imported = role === 'Candidate';
+  const defaultRole = imported || role === 'Professional';
+  const defaultGoal =
+    goal === 'Transition into AI Role' || (imported && goal === 'increase_my_earning_potential');
   return {
     name: (lead.fullName || '').trim(),
-    role: (lead.currentRole || '').trim(),
-    experience: lead.yearsOfExperience ? `${lead.yearsOfExperience} years` : '',
+    role: defaultRole ? '' : readable(role),
+    experience: lead.yearsOfExperience && !imported ? `${lead.yearsOfExperience} years` : '',
     city: (lead.city || '').trim(),
-    goal: (lead.primaryGoal || '').trim()
+    goal: defaultGoal ? '' : readable(goal)
   };
+}
+
+/** Seats that can be printed: a whole number from 1 to the batch size, otherwise nothing. */
+export function printableSeats(value: string): string {
+  const seats = Number(value.trim());
+  return value.trim() && Number.isInteger(seats) && seats >= 1 && seats <= SEATS_PER_BATCH ? String(seats) : '';
+}
+
+export function startDateHasPassed(startDate: string, now = new Date()): boolean {
+  const start = Date.parse(startDate);
+  return !Number.isNaN(start) && start < new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
 
 const W = 1080;
@@ -157,7 +183,7 @@ export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetai
 
   // Start date and seats, in red so they stand out
   const startDate = batch.startDate.trim();
-  const seats = batch.seatsLeft.trim();
+  const seats = printableSeats(batch.seatsLeft);
   const columns = [
     startDate && { label: 'NEW BATCH STARTS', value: startDate },
     seats && { label: 'SEATS AVAILABLE', value: `${seats} of ${SEATS_PER_BATCH}` }

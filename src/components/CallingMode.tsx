@@ -59,6 +59,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   const [callStartedAt, setCallStartedAt] = useState<number | null>(null);
   const [seconds, setSeconds] = useState(0);
   const logRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
 
   const [qualAnswers, setQualAnswers] = useState<Record<string, any>>({});
   const [qualSaved, setQualSaved] = useState(false);
@@ -72,7 +73,8 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
     setSeconds(0);
     setToast(message);
     setQualSaved(false);
-    setQualAnswers(fixedQueue[index]?.customFields || {});
+    const next = allLeads.find((l) => l.id === fixedQueue[index]?.id) || fixedQueue[index];
+    setQualAnswers(next?.customFields || {});
   };
   const handleNextLead = () => goTo(currentIndex + 1);
 
@@ -85,6 +87,12 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
     const timer = setInterval(() => setSeconds(Math.floor((Date.now() - callStartedAt) / 1000)), 1000);
     return () => clearInterval(timer);
   }, [callStartedAt]);
+
+  // Each lead starts at the top, with the keys working and not the button behind the overlay
+  useEffect(() => {
+    overlayRef.current?.scrollTo(0, 0);
+    overlayRef.current?.focus({ preventScroll: true });
+  }, [currentIndex]);
 
   // Keys: 1-9 pick the outcome, Enter saves, N skips, Esc closes
   useEffect(() => {
@@ -135,7 +143,13 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
     return (
       <div className="fixed inset-0 z-50 bg-[#0E1320] text-[#F2F4F8] flex flex-col items-center justify-center gap-4 p-6 text-center">
         <h2 className="text-4xl font-extrabold">Queue cleared</h2>
+        {toast && <div role="status" className="text-sm text-[#5BD6A0] font-bold">{toast}</div>}
         {stats}
+        {currentIndex > 0 && (
+          <button type="button" onClick={() => goTo(currentIndex - 1)} className="text-sm underline">
+            Go back to the last lead
+          </button>
+        )}
         <Button variant="primary" onClick={onClose}>Return to My Day</Button>
       </div>
     );
@@ -239,7 +253,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-[#0E1320] text-[#F2F4F8]">
+    <div ref={overlayRef} tabIndex={-1} className="fixed inset-0 z-50 overflow-y-auto outline-none bg-[#0E1320] text-[#F2F4F8]">
       <div className="min-h-full p-4 md:p-6 flex flex-col gap-4 max-w-[1500px] mx-auto">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -516,6 +530,8 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
                       key={o.value}
                       type="button"
                       aria-pressed={outcome === o.value}
+                      // A mouse click must not take focus, or Enter would press this again instead of saving
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => setOutcome(o.value)}
                       className={`min-h-11 flex items-center gap-2 px-2 py-1 rounded-lg border-2 text-left text-xs font-semibold ${
                         outcome === o.value ? 'border-[#B77400] bg-[#FFF3DC]' : 'border-[#E6E6E3] hover:border-[#B77400]'

@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, Download } from 'lucide-react';
 import type { Lead } from '../types';
 import { Button } from './ui/Button';
-import { drawOfferCard, offerCardDetails, DEFAULT_BATCH, SEATS_PER_BATCH, type OfferBatch, type OfferCardDetails } from '../utils/offerCard';
+import { drawOfferCard, offerCardDetails, DEFAULT_BATCH, SEATS_PER_BATCH, printableSeats, startDateHasPassed, type OfferBatch, type OfferCardDetails } from '../utils/offerCard';
 
 const FIELDS: Array<{ key: keyof OfferCardDetails; label: string }> = [
   { key: 'name', label: 'Name' },
@@ -94,6 +94,14 @@ export const OfferCardModal: React.FC<{ lead: Lead; onClose: () => void }> = ({ 
               />
             </label>
           </div>
+          {startDateHasPassed(batch.startDate) && (
+            <p role="alert" className="text-[11px] text-[#B42318]">That start date has passed. Change it before sending.</p>
+          )}
+          {batch.seatsLeft.trim() && !printableSeats(batch.seatsLeft) && (
+            <p role="alert" className="text-[11px] text-[#B42318]">
+              Seats must be 1 to {SEATS_PER_BATCH}. They are left off the card until then.
+            </p>
+          )}
           <Button type="button" variant="primary" onClick={download} className="w-full">
             <Download className="w-4 h-4 mr-1.5" />
             Download image

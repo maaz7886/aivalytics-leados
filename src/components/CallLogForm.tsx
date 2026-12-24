@@ -186,6 +186,7 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose
               <button
                 key={p.label}
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setFollowUpAt(presetTime(p))}
                 className="px-2 py-1 rounded bg-white border border-[#E6E6E3] text-[10px] font-medium text-[#1F1F1D] hover:border-[#3B4BDB] cursor-pointer"
               >
