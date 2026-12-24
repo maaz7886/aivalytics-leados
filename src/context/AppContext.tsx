@@ -2,6 +2,7 @@
 // src/context/AppContext.tsx
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { AI_PM_PROGRAM_FEE, getProgramFee } from '../utils/offeringTemplates';
+import { mergeCallActivities } from '../utils/mergeCalls';
 import type {
   Lead,
   Task,
@@ -1917,11 +1918,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         if (dbActivities.length > 0) {
-          setCallActivities((prev) => {
-            const existingIds = new Set(prev.map((c) => c.id));
-            const newFromDb = dbActivities.filter((c) => !existingIds.has(c.id));
-            return [...newFromDb, ...prev];
-          });
+          setCallActivities((prev) => mergeCallActivities(prev, dbActivities));
         }
       }
 
