@@ -1,0 +1,231 @@
+// src/components/CallLogForm.tsx
+import React, { useState } from 'react';
+import type { Lead, Stage } from '../types';
+import { useApp } from '../context/AppContext';
+import { Button } from './ui/Button';
+import { getJourneyStatus, getLimitState, type JourneyNextStepType } from '../utils/leadJourney';
+import { getAiPmFallbackToBuilderWhatsApp } from '../utils/offeringTemplates';
+import {
+  isConnectedOutcome,
+  isExitOutcome,
+  isMissedOutcome,
+  planCallOutcome,
+  type CallOutcomeValue
+} from '../utils/callOutcome';
+
+const BANT_FIELDS = [
+  { key: 'bantNeed', placeholder: 'Need: gap and hardest part of their day' },
+  { key: 'bantBudget', placeholder: 'Budget: comfortable with ₹68,999?' },
+  { key: 'bantAuthority', placeholder: 'Authority: who decides?' },
+  { key: 'bantTimeline', placeholder: 'Timeline: next batch?' }
+] as const;
+
+const PRESETS = [
+  { label: 'In 2 hrs', hours: 2 },
+  { label: 'Tomorrow 11 AM', days: 1, at: 11 },
+  { label: 'Tomorrow 5 PM', days: 1, at: 17 },
+  { label: 'In 2 days', days: 2, at: 11 }
+];
+
+function presetTime(preset: { hours?: number; days?: number; at?: number }): string {
+  const d = new Date();
+  if (preset.hours) d.setHours(d.getHours() + preset.hours);
+  if (preset.days) d.setDate(d.getDate() + preset.days);
+  if (preset.at !== undefined) d.setHours(preset.at, 0, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+interface CallLogFormProps {
+  lead: Lead;
+  outcome: CallOutcomeValue | '';
+  onClose: () => void;
+  onSaved: (outcome: CallOutcomeValue) => void;
+}
+
+export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose, onSaved }) => {
+  const { logCall, logJourneyWhatsapp, currentUser } = useApp();
+  const [notes, setNotes] = useState('');
+  const [followUpAt, setFollowUpAt] = useState('');
+  const [stepType, setStepType] = useState<JourneyNextStepType>('Call');
+  const [pitched, setPitched] = useState(false);
+  const [error, setError] = useState('');
+  const [bant, setBant] = useState({
+    bantNeed: lead.bantNeed || '',
+    bantBudget: lead.bantBudget || '',
+    bantAuthority: lead.bantAuthority || '',
+    bantTimeline: lead.bantTimeline || ''
+  });
+
+  const status = getJourneyStatus(lead).status;
+  const limits = getLimitState(lead);
+  const isAdmin = currentUser?.role === 'Admin';
+  const exits = isExitOutcome(outcome);
+  const connected = isConnectedOutcome(outcome) && !exits;
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!outcome) return setError('Choose a call outcome first.');
+    if (isMissedOutcome(outcome) && limits.callsAtLimit && !isAdmin) {
+      return setError('Missed-call limit reached. Send the last-try WhatsApp or move this lead to Nurture.');
+    }
+
+    const plan = planCallOutcome(outcome, status, lead.crmStage, lead.journeyFollowupCount ?? 0, pitched);
+    if (connected && plan.followUpNumber && limits.followupsAtLimit && !isAdmin) {
+      return setError('Max 3 follow-ups reached. Send the close-the-file message or move this lead to Nurture.');
+    }
+    if (!exits && !followUpAt) return setError('Pick the next follow-up date and time.');
+
+    const now = new Date().toISOString();
+    const due = followUpAt.replace('T', ' ');
+    const nextStep = stepType === 'Call' ? 'Follow-up call' : stepType;
+    const updates: Partial<Lead> = { crmStage: plan.stage as Stage };
+
+    if (exits) {
+      const reason =
+        outcome === 'Invalid number' ? 'Invalid number' : outcome === 'Not Interested' ? 'Not interested' : 'Not a fit';
+      Object.assign(updates, { exitReason: reason, exitNote: notes, exitedAt: now });
+      if (outcome === 'Unqualified') updates.bantResult = 'Not fit';
+    } else {
+      Object.assign(updates, { nextStep, nextStepType: stepType, nextStepAt: due });
+    }
+    if (connected) {
+      Object.assign(updates, bant, { connectedAt: lead.connectedAt || now });
+      if (outcome === 'Qualified') updates.bantResult = 'Fit';
+      if (pitched) updates.pitchedAt = lead.pitchedAt || now;
+      if (plan.followUpNumber) updates.journeyFollowupCount = plan.followUpNumber;
+    }
+
+    logCall(
+      lead.id,
+      outcome,
+      notes,
+      exits ? undefined : { action: stepType, dueDateTime: due, notes: nextStep },
+      undefined,
+      updates,
+      {
+        eventType: exits ? 'journey_exited' : outcome === 'Qualified' ? 'bant_captured' : 'journey_status_changed',
+        details: { outcome, toStage: plan.stage, ...(exits ? { reason: updates.exitReason } : { nextStepAt: due }) }
+      }
+    );
+    onSaved(outcome);
+  };
+
+  return (
+    <form onSubmit={save} className="p-3 bg-[#F7F7F5] border border-[#E6E6E3] rounded-[6px] space-y-2.5">
+      {error && (
+        <div role="alert" className="p-2 bg-[#FEE4E2] border border-[#FECDCA] rounded text-[#B42318] text-[11px]">
+          {error}
+        </div>
+      )}
+
+      {exits && (
+        <div className="p-2 rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] text-[11px] text-[#B42318]">
+          Saving takes this lead out of the calling list and clears the follow-up.
+        </div>
+      )}
+
+      {outcome === 'Unqualified' && lead.phone && (
+        <a
+          href={`https://wa.me/${lead.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
+            getAiPmFallbackToBuilderWhatsApp(lead.fullName)
+          )}`}
+          target="_blank"
+          rel="noreferrer"
+          onClick={() => logJourneyWhatsapp(lead.id, 'builder_handover')}
+          className="inline-block text-[11px] text-[#0A6F3D] font-semibold hover:underline"
+        >
+          Wants AI but not PM? Send the AI Builder WhatsApp →
+        </a>
+      )}
+
+      <label className="block space-y-1">
+        <span className="text-[11px] font-semibold text-[#1F1F1D]">Call notes</span>
+        <textarea
+          rows={3}
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          placeholder="What did they say?"
+          className="w-full px-2.5 py-1.5 bg-white border border-[#E6E6E3] rounded text-xs outline-none"
+        />
+      </label>
+
+      {connected && (
+        <>
+          {status !== 'Pitched' && status !== 'Follow-up' && (
+            <label className="flex items-center gap-2 text-[11px] text-[#1F1F1D] cursor-pointer">
+              <input type="checkbox" checked={pitched} onChange={(e) => setPitched(e.target.checked)} />
+              I told them the offer and the price
+            </label>
+          )}
+          <details>
+            <summary className="cursor-pointer text-[11px] text-[#3B4BDB] font-medium">Fit check answers (BANT)</summary>
+            <div className="grid grid-cols-1 gap-1.5 mt-1.5">
+              {BANT_FIELDS.map((f) => (
+                <input
+                  key={f.key}
+                  type="text"
+                  aria-label={f.placeholder}
+                  placeholder={f.placeholder}
+                  value={bant[f.key]}
+                  onChange={(e) => setBant((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                  className="h-7 px-2 bg-white border border-[#E6E6E3] rounded text-[11px]"
+                />
+              ))}
+            </div>
+          </details>
+        </>
+      )}
+
+      {!exits && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold text-[#1F1F1D]">Next follow-up date and time</div>
+          <div className="flex flex-wrap gap-1">
+            {PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => setFollowUpAt(presetTime(p))}
+                className="px-2 py-1 rounded bg-white border border-[#E6E6E3] text-[10px] font-medium text-[#1F1F1D] hover:border-[#3B4BDB] cursor-pointer"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <input
+              type="datetime-local"
+              aria-label="Next follow-up date and time"
+              value={followUpAt}
+              onChange={(e) => setFollowUpAt(e.target.value)}
+              className="h-8 px-2 bg-white border border-[#E6E6E3] rounded text-[11px]"
+            />
+            <select
+              aria-label="Next step"
+              value={stepType}
+              onChange={(e) => setStepType(e.target.value as JourneyNextStepType)}
+              className="h-8 px-2 bg-white border border-[#E6E6E3] rounded text-[11px]"
+            >
+              <option value="Call">Call</option>
+              <option value="WhatsApp">WhatsApp</option>
+              <option value="Demo callback">Demo + 24h callback</option>
+              <option value="Live session">Live session</option>
+              <option value="Call with Maaz">Call with Maaz</option>
+              <option value="Payment">Payment</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" size="sm">
+          Save Call
+        </Button>
+      </div>
+    </form>
+  );
+};

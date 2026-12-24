@@ -9,7 +9,6 @@ import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
 import { LeadJourneySection } from './LeadJourneySection';
 import { LeadWhatsAppSection } from './LeadWhatsAppSection';
-import { CallOutcomeCard } from './CallOutcomeCard';
 import {
   X,
   ArrowLeft,
@@ -357,9 +356,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
             <span>Payment</span>
           </button>
         </div>
-
-        {/* 2b. CALL STATUS & FOLLOW-UP DATE / TIME */}
-        <CallOutcomeCard lead={lead} />
 
         {/* 3. LEAD JOURNEY (Single Source of Truth: 10-Day Funnel Progress, Limits, Call Logging & Next Step) */}
         <LeadJourneySection lead={lead} />
@@ -875,7 +871,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
               <div className="space-y-2">
                 {leadCalls.length === 0 ? (
                   <div className="text-xs text-[#6B6B66] py-3 text-center">
-                    No calls logged yet. Use "Log a Call" in Lead Journey above.
+                    No calls logged yet. Use Connected or Not Connected in the 10-Day Journey above.
                   </div>
                 ) : (
                   <div className="border border-[#E6E6E3] rounded-[6px] overflow-hidden text-xs">
