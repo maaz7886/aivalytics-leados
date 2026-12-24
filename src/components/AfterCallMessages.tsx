@@ -8,6 +8,9 @@ import { getAfterCallMessages } from '../utils/offeringTemplates';
 export const AfterCallMessages: React.FC<{ lead: Lead }> = ({ lead }) => {
   const { recordJourneyEvent } = useApp();
   const [copiedId, setCopiedId] = useState('');
+  // These messages sell the AI PM programme, so Builder and workshop leads do not get them
+  const isBuilderLead =
+    /builder|workshop/i.test(lead.programName || '') || lead.programId === 'workshop-3day';
 
   // Timeline entry only: these do not count towards the missed-call WhatsApp limit.
   const record = (templateType: string) => recordJourneyEvent(lead.id, 'whatsapp_logged', { templateType });
@@ -23,6 +26,8 @@ export const AfterCallMessages: React.FC<{ lead: Lead }> = ({ lead }) => {
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
     record(id);
   };
+
+  if (isBuilderLead) return null;
 
   return (
     <div className="border-t border-[#E6E6E3] pt-3 space-y-2">
