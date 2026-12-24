@@ -28,7 +28,8 @@ import {
   LogOut,
   Search,
   PanelLeftClose,
-  PanelLeft
+  PanelLeft,
+  MessageSquare
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
@@ -171,6 +172,20 @@ export default function Sidebar({
               </div>
             </Link>
           )}
+          <Link
+            to="/whatsapp"
+            title="WhatsApp Inbox"
+            className={`flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[13px] font-medium transition-colors ${
+              isActive('/whatsapp')
+                ? 'bg-[#EEF0FD] text-[#3B4BDB] font-semibold'
+                : 'text-[#1F1F1D] hover:bg-[#F3F4F6]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <MessageSquare className={`w-4 h-4 shrink-0 ${isActive('/whatsapp') ? 'text-[#3B4BDB]' : 'text-[#0A6F3D]'}`} />
+              {!collapsed && <span className="truncate">WhatsApp</span>}
+            </div>
+          </Link>
         </div>
 
         {/* SECTION 2: LEADS & SAVED VIEWS (Admin + Yameen) */}
@@ -465,6 +480,20 @@ export default function Sidebar({
               </Link>
             </>
           )}
+          <Link
+            to="/whatsapp"
+            title="WhatsApp Inbox"
+            className={`flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[13px] font-medium transition-colors ${
+              isActive('/whatsapp')
+                ? 'bg-[#EEF0FD] text-[#3B4BDB] font-semibold'
+                : 'text-[#1F1F1D] hover:bg-[#F3F4F6]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <MessageSquare className={`w-4 h-4 shrink-0 ${isActive('/whatsapp') ? 'text-[#3B4BDB]' : 'text-[#0A6F3D]'}`} />
+              {!collapsed && <span className="truncate">WhatsApp</span>}
+            </div>
+          </Link>
         </div>
       </nav>
 
@@ -482,6 +511,20 @@ export default function Sidebar({
               </div>
             </div>
           )}
+          <Link
+            to="/whatsapp"
+            title="WhatsApp Inbox"
+            className={`flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[13px] font-medium transition-colors ${
+              isActive('/whatsapp')
+                ? 'bg-[#EEF0FD] text-[#3B4BDB] font-semibold'
+                : 'text-[#1F1F1D] hover:bg-[#F3F4F6]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <MessageSquare className={`w-4 h-4 shrink-0 ${isActive('/whatsapp') ? 'text-[#3B4BDB]' : 'text-[#0A6F3D]'}`} />
+              {!collapsed && <span className="truncate">WhatsApp</span>}
+            </div>
+          </Link>
         </div>
 
         <button

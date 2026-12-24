@@ -9,6 +9,7 @@ import type {
   ProgramScope
 } from '../types';
 import { Plus, Sparkles, Check, Trash2, Flame, Sun, Snowflake } from 'lucide-react';
+import { WhatsAppAdminSettings } from '../components/WhatsAppAdminSettings';
 
 export default function Settings() {
   const {
@@ -389,7 +390,9 @@ export default function Settings() {
 
       {/* ----------------- TAB 1: WHATSAPP TEMPLATES ----------------- */}
       {activeTab === 'whatsapp' && (
-        <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-xs space-y-6">
+        <div className="space-y-6">
+          <WhatsAppAdminSettings />
+          <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-xs space-y-6">
           <div>
             <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
               💬 WhatsApp Customized Outreach Templates
@@ -450,6 +453,7 @@ export default function Settings() {
             >
               Save WhatsApp Templates
             </button>
+          </div>
           </div>
         </div>
       )}

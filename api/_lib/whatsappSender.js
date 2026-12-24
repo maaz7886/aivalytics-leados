@@ -486,6 +486,18 @@ export async function sendWhatsAppMessage(
       })
       .eq('id', msgId);
 
+    try {
+      await supabase.from('notifications').insert({
+        id: `notif-wafail-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        title: 'WhatsApp Message Failed',
+        content: `Failed to send WhatsApp message to ${conv.phone || conv.id}: ${lastErrorText}`,
+        read: false,
+        created_at: new Date().toISOString()
+      });
+    } catch {
+      // Non-fatal
+    }
+
     return { sent: false, failed: true, messageId: msgId, error: lastErrorText };
   }
 
@@ -505,4 +517,15 @@ async function markUncertainSend(supabase, msgId, conversationId, errorText) {
       updated_at: new Date().toISOString()
     })
     .eq('id', conversationId);
+  try {
+    await supabase.from('notifications').insert({
+      id: `notif-waunc-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      title: 'WhatsApp Message Uncertain (Needs Review)',
+      content: `Uncertain WhatsApp send for conversation ${conversationId}: ${errorText}`,
+      read: false,
+      created_at: new Date().toISOString()
+    });
+  } catch {
+    // Non-fatal
+  }
 }

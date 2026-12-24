@@ -8,6 +8,7 @@ import { TempTag } from './ui/TempTag';
 import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
 import { LeadJourneySection } from './LeadJourneySection';
+import { LeadWhatsAppSection } from './LeadWhatsAppSection';
 import {
   X,
   ArrowLeft,
@@ -564,6 +565,9 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
             )}
           </div>
         )}
+
+        {/* 3b. WHATSAPP ACTIVITY (Answers, Booked Call, Recent Messages) */}
+        <LeadWhatsAppSection leadId={lead.id} />
 
         {/* 4. DETAILS (Two-column key-value list with inline edit for Phone, Email, Program, City) */}
         <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5">

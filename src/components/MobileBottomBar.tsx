@@ -18,7 +18,8 @@ import {
   Zap,
   UserCheck,
   Upload,
-  LogOut
+  LogOut,
+  MessageSquare
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { Avatar } from './ui/Avatar';
@@ -83,6 +84,14 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ onOpenSearch }
 
             {/* Links inside drawer */}
             <div className="space-y-1 text-sm font-medium">
+              <Link
+                to="/whatsapp"
+                onClick={() => setIsMoreOpen(false)}
+                className="flex items-center gap-3 px-3 py-2.5 rounded-[6px] hover:bg-[#F3F4F6] text-[#1F1F1D]"
+              >
+                <MessageSquare className="w-4 h-4 text-[#0A6F3D]" />
+                WhatsApp Inbox
+              </Link>
               <Link
                 to="/programs"
                 onClick={() => setIsMoreOpen(false)}
