@@ -9,6 +9,7 @@ import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
 import { LeadJourneySection } from './LeadJourneySection';
 import { LeadWhatsAppSection } from './LeadWhatsAppSection';
+import { CallOutcomeCard } from './CallOutcomeCard';
 import {
   X,
   ArrowLeft,
@@ -361,6 +362,9 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
           </button>
         </div>
 
+        {/* 2b. CALL STATUS & FOLLOW-UP DATE / TIME */}
+        <CallOutcomeCard lead={lead} />
+
         {/* 3. LEAD JOURNEY (Single Source of Truth: 10-Day Funnel Progress, Limits, Call Logging & Next Step) */}
         <LeadJourneySection lead={lead} />
 
@@ -510,57 +514,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
                   <Sparkles className="w-3.5 h-3.5 mr-1" />
                   <span>Open AI-PM Upsell Deal</span>
                 </Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 4. META LEAD QUALIFICATION & TRANSLATED ANSWERS */}
-        {(lead.isQualified !== null && lead.isQualified !== undefined ||
-          (lead.answers && Object.keys(lead.answers).length > 0)) && (
-          <div className="border border-[#E6E6E3] rounded-[8px] p-3 text-xs space-y-2.5 bg-[#FAFAF9]">
-            <div className="flex items-center justify-between border-b border-[#E6E6E3] pb-1.5">
-              <div className="font-semibold text-[#1F1F1D] text-[13px]">
-                Meta Form Qualification & Answers
-              </div>
-              {lead.isQualified === true && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#DDF4E4] text-[#17673A]">
-                  Qualified
-                </span>
-              )}
-              {lead.isQualified === false && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEE4E2] text-[#B42318]">
-                  Unqualified
-                </span>
-              )}
-            </div>
-
-            {lead.qualificationReason && (
-              <div
-                className={`p-2 rounded-[6px] text-[11px] border ${
-                  lead.isQualified === false
-                    ? 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
-                    : 'bg-white border-[#E6E6E3] text-[#1F1F1D]'
-                }`}
-              >
-                <span className="font-semibold">Reason: </span>
-                {lead.qualificationReason}
-              </div>
-            )}
-
-            {lead.answers && Object.keys(lead.answers).length > 0 && (
-              <div className="grid grid-cols-1 gap-1.5 pt-1">
-                {Object.entries(lead.answers).map(([question, answer]) => (
-                  <div
-                    key={question}
-                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 py-1 border-b border-[#E6E6E3]/60 last:border-b-0"
-                  >
-                    <span className="text-[11px] text-[#6B6B66]">{question}</span>
-                    <span className="text-[11px] font-medium text-[#1F1F1D] sm:text-right">
-                      {String(answer || '—')}
-                    </span>
-                  </div>
-                ))}
               </div>
             )}
           </div>
@@ -879,7 +832,7 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
               <div className="text-[11px] text-[#6B6B66]">
                 {leadSubmissions.length > 0
                   ? `${leadSubmissions.length} recorded submissions`
-                  : 'Meta Ads primary intake'}
+                  : 'No form submissions recorded'}
               </div>
             </div>
 

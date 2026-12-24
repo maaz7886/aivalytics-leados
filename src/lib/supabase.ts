@@ -2,6 +2,7 @@
 // src/lib/supabase.ts
 import { createClient } from '@supabase/supabase-js';
 import type { Lead, Program, Stage, Task } from '../types';
+import { fromDbTimestamp, toDbTimestamp } from '../utils/followUp';
 
 // Read Supabase Credentials from Environment or Local Storage with explicit live production fallbacks
 const SUPABASE_URL =
@@ -162,7 +163,7 @@ export function mapLeadToDb(lead: Partial<Lead>): any {
     journey_whatsapp_count: Number(lead.journeyWhatsappCount ?? 0),
     journey_followup_count: Number(lead.journeyFollowupCount ?? 0),
     next_step: lead.nextStep || null,
-    next_step_at: lead.nextStepAt || null,
+    next_step_at: toDbTimestamp(lead.nextStepAt),
     next_step_type: lead.nextStepType || null,
     exit_reason: lead.exitReason || null,
     exit_note: lead.exitNote || null,
@@ -278,7 +279,7 @@ export function mapDbToLead(d: any): Lead {
     journeyWhatsappCount: typeof d.journey_whatsapp_count === 'number' ? d.journey_whatsapp_count : undefined,
     journeyFollowupCount: typeof d.journey_followup_count === 'number' ? d.journey_followup_count : undefined,
     nextStep: d.next_step || undefined,
-    nextStepAt: d.next_step_at || undefined,
+    nextStepAt: fromDbTimestamp(d.next_step_at),
     nextStepType: d.next_step_type || undefined,
     exitReason: d.exit_reason || undefined,
     exitNote: d.exit_note || undefined,
