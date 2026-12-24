@@ -317,3 +317,82 @@ Just reply 1, 2 or 3. Either way, thank you for your time.
 AIValytics
 7774978867`;
 }
+
+/**
+ * Messages sent right after a connected call, in the order they are sent.
+ */
+export function getAfterCallMessages(fullName: string): Array<{ id: string; title: string; text: string }> {
+  const firstName = (fullName || '').trim().split(/\s+/)[0] || 'there';
+  return [
+    {
+      id: 'after_call_project',
+      title: 'What you will build',
+      text: `Many people ask us: "What will I actually build in the AI-Native PM Programme?" Here's a real example 👇
+
+First, the context
+In the programme we learn from real AI-native companies. One case study we take is Wispr Flow, an AI voice-to-text tool.
+
+* Valued at around $2 billion
+* Only around 100 people work there
+* Revenue grew 150%+ every quarter, four quarters in a row
+* Sales and marketing run by a very small team
+
+A traditional company growing this fast would hire hundreds of people. So how does Wispr do it? That's what we decode first. Then we look at how a company like this builds its own internal AI tool to manage sales, and that becomes your project.
+
+How you learn
+You earn 4 certifications: AI Fundamentals → AI Agents & Orchestration → Project Management → Product Management. You don't learn them as separate theory. You use all four together on one real project.
+
+Your project: an internal AI sales tool for Wispr Flow (case study)
+
+1️⃣ The problem
+The CEO tells you: "Our sales team spends too much time finding the right customers. Build something to help us sell more."
+
+2️⃣ Understand it
+Before building anything, you find out what's really slowing the sales team down.
+
+3️⃣ Talk to the people involved
+* The sales team who will use it: what do they actually need?
+* The tech team who will build it: what's possible, and how long will it take?
+* The CEO and security team: what's the goal, and what must stay safe?
+
+4️⃣ Plan it like a project manager
+Project charter, small tasks, timelines, risks, and who is responsible for what.
+
+5️⃣ Build it in 3 versions (no coding needed)
+* Version 1: a simple visual prototype, to show the idea and get feedback
+* Version 2: a working AI workflow, to prove the logic works
+* Version 3: a complete internal tool the sales team can use every day
+
+6️⃣ Get people to use it
+Present it to the CEO, handle pushback from the team, run a small trial and measure the results.
+
+The result
+You do product management end to end, from a one-line business problem to a working product people actually use. And it goes into your portfolio, so in your next interview you can show it, not just talk about it.
+
+This is just one of 10 practical projects you'll build with us.
+
+Want to know which batch suits you best? Just reply here or call us.
+
+AIValytics
+7774978867`
+    },
+    {
+      id: 'after_call_lms',
+      title: 'LMS and simulation access',
+      text: `Hi ${firstName},
+We're giving you exclusive access to the AIValytics Learning Management System (LMS) to experience our AI-Native PM Program before enrolling.
+The program is structured around four core certifications:
+
+1. AI Fundamentals
+2. AI Agents & Orchestration
+3. AI-Native Project Management
+4. AI-Native Product Management
+
+Our learning approach combines live instructor-led sessions, hands-on projects and interactive business simulations.
+In the simulation, you'll step into the role of a Project Manager, interact with virtual stakeholders, investigate business problems, make strategic decisions, and manage AI-powered projects from initiation to closure.
+Throughout the program, you'll work on 10 hands-on projects and build your own professional portfolio.
+Access the LMS: 
+Explore the platform and experience how we make AI-Native Project Management practical and industry-relevant.`
+    }
+  ];
+}

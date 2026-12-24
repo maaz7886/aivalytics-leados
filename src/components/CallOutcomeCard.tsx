@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import type { Lead } from '../types';
 import { useApp } from '../context/AppContext';
 import { Button } from './ui/Button';
+import { AfterCallMessages } from './AfterCallMessages';
 import { getLimitState } from '../utils/leadJourney';
 import { lastCallOutcome } from '../utils/followUp';
 
@@ -144,6 +145,8 @@ export const CallOutcomeCard: React.FC<{ lead: Lead }> = ({ lead }) => {
           Save Follow-up
         </Button>
       </div>
+
+      {selected === 'Connected' && <AfterCallMessages lead={lead} />}
     </div>
   );
 };
