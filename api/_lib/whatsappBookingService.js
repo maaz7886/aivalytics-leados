@@ -1,0 +1,411 @@
+// api/_lib/whatsappBookingService.js
+// IST call slot generation, atomic booking, LeadOS updates, and admin-only booking actions.
+
+import crypto from 'node:crypto';
+
+const IST_OFFSET_MS = 330 * 60 * 1000; // UTC+05:30
+const ONE_MIN_MS = 60 * 1000;
+const ONE_HOUR_MS = 60 * ONE_MIN_MS;
+const SEVEN_DAYS_MS = 7 * 24 * ONE_HOUR_MS;
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function parseHmToMinutes(hm, fallbackMinutes) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hm || '').trim());
+  if (!m) return fallbackMinutes;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 24 || min < 0 || min > 59) return fallbackMinutes;
+  return h * 60 + min;
+}
+
+export function toIstParts(utcMs) {
+  const ist = new Date(utcMs + IST_OFFSET_MS);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth(); // 0-11
+  const day = ist.getUTCDate();
+  const dow = ist.getUTCDay();
+  const hour = ist.getUTCHours();
+  const minute = ist.getUTCMinutes();
+  const mm = String(month + 1).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  const dateKey = `${year}-${mm}-${dd}`;
+
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  const ampm = hour >= 12 ? 'PM' : 'AM';
+  const timeLabel = `${h12}:${String(minute).padStart(2, '0')} ${ampm}`;
+  const dayDateLabel = `${WEEKDAYS[dow]}, ${day} ${MONTHS[month]}`;
+  const shortLabel = `${WEEKDAYS[dow]} ${day} ${MONTHS[month]} ${timeLabel}`;
+
+  return {
+    year,
+    month,
+    day,
+    dow,
+    hour,
+    minute,
+    minutesOfDay: hour * 60 + minute,
+    dateKey,
+    dayDateLabel,
+    timeLabel,
+    shortLabel
+  };
+}
+
+export function istDateMinuteToUtcMs(year, month, day, minutesOfDay) {
+  const utcMidnight = Date.UTC(year, month, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+  return utcMidnight + minutesOfDay * ONE_MIN_MS;
+}
+
+export function getPeriodKeyForMinutes(minutesOfDay) {
+  if (minutesOfDay >= 10 * 60 && minutesOfDay < 13 * 60) return 'morning';
+  if (minutesOfDay >= 13 * 60 && minutesOfDay < 17 * 60) return 'afternoon';
+  if (minutesOfDay >= 17 * 60 && minutesOfDay < 22 * 60) return 'evening';
+  return 'other';
+}
+
+export const PERIOD_LABELS = {
+  morning: 'Morning (10 AM–1 PM)',
+  afternoon: 'Afternoon (1–5 PM)',
+  evening: 'Evening (5–10 PM)'
+};
+
+export async function loadActiveCallBookings(supabase, callOwner, fromIso, toIso) {
+  const { data, error } = await supabase
+    .from('call_bookings')
+    .select('id, lead_id, slot_start, slot_end, status')
+    .eq('call_owner', callOwner)
+    .in('status', ['booked', 'blocked']);
+
+  if (error) {
+    throw new Error(`Failed to load call_bookings: ${error.message}`);
+  }
+
+  const fromMs = Date.parse(fromIso);
+  const toMs = Date.parse(toIso);
+  return (data || [])
+    .map((b) => ({
+      ...b,
+      startMs: Date.parse(b.slot_start),
+      endMs: Date.parse(b.slot_end)
+    }))
+    .filter((b) => b.endMs > fromMs && b.startMs < toMs);
+}
+
+export async function generateFreeSlots(supabase, settings, nowMs = Date.now()) {
+  const callOwner = settings?.call_owner || 'Maaz';
+  const startMin = parseHmToMinutes(settings?.call_hours_start, 10 * 60);
+  const endMin = parseHmToMinutes(settings?.call_hours_end, 22 * 60);
+  const slotLen = Math.max(15, Number(settings?.slot_length_minutes || 30));
+
+  const minStartMs = nowMs + ONE_HOUR_MS;
+  const maxStartMs = nowMs + SEVEN_DAYS_MS;
+
+  const busy = await loadActiveCallBookings(
+    supabase,
+    callOwner,
+    new Date(minStartMs).toISOString(),
+    new Date(maxStartMs + slotLen * ONE_MIN_MS).toISOString()
+  );
+
+  const startIst = toIstParts(nowMs);
+  const slots = [];
+
+  for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
+    const baseIst = toIstParts(istDateMinuteToUtcMs(startIst.year, startIst.month, startIst.day, 0) + dayOffset * 24 * ONE_HOUR_MS);
+    for (let m = startMin; m + slotLen <= endMin; m += slotLen) {
+      const slotStartMs = istDateMinuteToUtcMs(baseIst.year, baseIst.month, baseIst.day, m);
+      const slotEndMs = slotStartMs + slotLen * ONE_MIN_MS;
+
+      if (slotStartMs < minStartMs || slotStartMs > maxStartMs) continue;
+
+      const overlaps = busy.some((b) => b.startMs < slotEndMs && b.endMs > slotStartMs);
+      if (overlaps) continue;
+
+      const ist = toIstParts(slotStartMs);
+      slots.push({
+        slotStartIso: new Date(slotStartMs).toISOString(),
+        slotEndIso: new Date(slotEndMs).toISOString(),
+        slotStartMs,
+        slotEndMs,
+        dateKey: ist.dateKey,
+        dayDateLabel: ist.dayDateLabel,
+        timeLabel: ist.timeLabel,
+        shortLabel: ist.shortLabel,
+        periodKey: getPeriodKeyForMinutes(ist.minutesOfDay)
+      });
+    }
+  }
+
+  return slots;
+}
+
+export function isSlotValidForSettings(slotStartMs, settings, nowMs = Date.now()) {
+  if (!Number.isFinite(slotStartMs)) return false;
+  const minStartMs = nowMs + ONE_HOUR_MS;
+  const maxStartMs = nowMs + SEVEN_DAYS_MS;
+  if (slotStartMs < minStartMs || slotStartMs > maxStartMs) return false;
+
+  const startMin = parseHmToMinutes(settings?.call_hours_start, 10 * 60);
+  const endMin = parseHmToMinutes(settings?.call_hours_end, 22 * 60);
+  const slotLen = Math.max(15, Number(settings?.slot_length_minutes || 30));
+
+  const ist = toIstParts(slotStartMs);
+  if (ist.minutesOfDay < startMin || ist.minutesOfDay + slotLen > endMin) return false;
+  if ((ist.minutesOfDay - startMin) % slotLen !== 0) return false;
+  return true;
+}
+
+export function summarizeDaysFromSlots(slots) {
+  const byDay = new Map();
+  for (const s of slots) {
+    if (!byDay.has(s.dateKey)) {
+      byDay.set(s.dateKey, { dateKey: s.dateKey, dayLabel: s.dayDateLabel, freeCount: 0 });
+    }
+    byDay.get(s.dateKey).freeCount++;
+  }
+  return Array.from(byDay.values());
+}
+
+export function summarizePeriodsForDay(slots, dateKey) {
+  const daySlots = slots.filter((s) => s.dateKey === dateKey);
+  const order = ['morning', 'afternoon', 'evening'];
+  const out = [];
+  for (const key of order) {
+    const count = daySlots.filter((s) => s.periodKey === key).length;
+    if (count > 0) {
+      out.push({ key, label: PERIOD_LABELS[key], freeCount: count });
+    }
+  }
+  return out;
+}
+
+export async function bookCallSlot(
+  supabase,
+  { conversation, leadId, slotStartIso, settings, nowMs = Date.now() }
+) {
+  const slotStartMs = Date.parse(String(slotStartIso || ''));
+  if (!isSlotValidForSettings(slotStartMs, settings, nowMs)) {
+    return { booked: false, reason: 'slot_expired_or_invalid' };
+  }
+
+  const slotLen = Math.max(15, Number(settings?.slot_length_minutes || 30));
+  const slotEndIso = new Date(slotStartMs + slotLen * ONE_MIN_MS).toISOString();
+  const callOwner = settings?.call_owner || 'Maaz';
+  const bookingId = `wabk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+  const { data, error } = await supabase
+    .rpc('book_whatsapp_call_slot', {
+      p_booking_id: bookingId,
+      p_lead_id: leadId || '',
+      p_conversation_id: conversation.id,
+      p_call_owner: callOwner,
+      p_slot_start: new Date(slotStartMs).toISOString(),
+      p_slot_end: slotEndIso,
+      p_notes: 'Booked via WhatsApp qualification flow'
+    })
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to book call slot: ${error.message}`);
+  }
+
+  if (!data?.booked) {
+    return { booked: false, reason: data?.reason || 'slot_taken', existingBookingId: data?.booking_id || null };
+  }
+
+  const ist = toIstParts(slotStartMs);
+  const nowIso = new Date(nowMs).toISOString();
+
+  // Update LeadOS lead next step & timeline
+  if (leadId) {
+    await supabase
+      .from('leads')
+      .update({
+        next_step: `Call with ${callOwner} on ${ist.dayDateLabel} at ${ist.timeLabel} IST`,
+        next_step_at: new Date(slotStartMs).toISOString(),
+        next_step_type: 'Call with Maaz',
+        updated_at: nowIso
+      })
+      .eq('id', leadId);
+
+    await supabase.from('lead_timeline').insert({
+      id: `evt-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      lead_id: leadId,
+      event_type: 'call_booked',
+      performed_by: 'WhatsApp Automation',
+      performed_by_name: 'WhatsApp Automation',
+      details: {
+        bookingId,
+        callOwner,
+        slotStart: new Date(slotStartMs).toISOString(),
+        slotEnd: slotEndIso,
+        istLabel: `${ist.dayDateLabel} at ${ist.timeLabel} IST`
+      },
+      created_at: nowIso
+    });
+  }
+
+  // Alert Maaz and assignee
+  const assignee = conversation.assignee || settings?.default_assignee || 'Yameen';
+  await supabase.from('notifications').insert({
+    id: `notif-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    title: `New Call Booked (${callOwner})`,
+    content: `WhatsApp lead (${conversation.phone || conversation.id}, assignee: ${assignee}) booked a call with ${callOwner} for ${ist.dayDateLabel} at ${ist.timeLabel} IST.`,
+    read: false,
+    created_at: nowIso
+  });
+
+  return {
+    booked: true,
+    bookingId,
+    slotStartIso: new Date(slotStartMs).toISOString(),
+    slotEndIso,
+    dayDateLabel: ist.dayDateLabel,
+    timeLabel: ist.timeLabel
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Admin-only booking management functions (server-side RBAC check)
+// ---------------------------------------------------------------------------
+async function assertAdminUser(supabase, actor) {
+  const email = String(actor?.email || '').trim().toLowerCase();
+  if (!email || !actor?.id) {
+    const err = new Error('Unauthorized: Admin login required.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const { data: roster, error } = await supabase
+    .from('leados_access_roster')
+    .select('email, role')
+    .eq('email', email)
+    .maybeSingle();
+
+  if (error || !roster || roster.role !== 'admin') {
+    const err = new Error('Forbidden: Admin access required for booking management.');
+    err.statusCode = 403;
+    throw err;
+  }
+  return email;
+}
+
+export async function adminBlockCallTime(supabase, actor, { callOwner = 'Maaz', slotStart, slotEnd, notes = '' }) {
+  const adminEmail = await assertAdminUser(supabase, actor);
+  const id = `wabk-blk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from('call_bookings')
+    .insert({
+      id,
+      call_owner: callOwner,
+      slot_start: new Date(slotStart).toISOString(),
+      slot_end: new Date(slotEnd).toISOString(),
+      status: 'blocked',
+      notes: String(notes || ''),
+      updated_by: adminEmail,
+      created_at: nowIso,
+      updated_at: nowIso
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to block call time: ${error.message}`);
+  }
+  return data;
+}
+
+export async function adminCancelCallBooking(supabase, actor, { bookingId, reason = '' }) {
+  const adminEmail = await assertAdminUser(supabase, actor);
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from('call_bookings')
+    .update({
+      status: 'cancelled',
+      notes: String(reason || ''),
+      updated_by: adminEmail,
+      updated_at: nowIso
+    })
+    .eq('id', bookingId)
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to cancel booking: ${error.message}`);
+  }
+  return data;
+}
+
+export async function adminRescheduleCallBooking(supabase, actor, { bookingId, newSlotStart, newSlotEnd, notes = '' }) {
+  const adminEmail = await assertAdminUser(supabase, actor);
+  const { data: existing, error: loadErr } = await supabase
+    .from('call_bookings')
+    .select('*')
+    .eq('id', bookingId)
+    .single();
+
+  if (loadErr || !existing) {
+    throw new Error(`Booking "${bookingId}" not found.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  await supabase
+    .from('call_bookings')
+    .update({ status: 'cancelled', updated_by: adminEmail, updated_at: nowIso })
+    .eq('id', bookingId);
+
+  const newId = `wabk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const { data: created, error: insErr } = await supabase
+    .from('call_bookings')
+    .insert({
+      id: newId,
+      lead_id: existing.lead_id,
+      conversation_id: existing.conversation_id,
+      call_owner: existing.call_owner,
+      slot_start: new Date(newSlotStart).toISOString(),
+      slot_end: new Date(newSlotEnd).toISOString(),
+      status: 'booked',
+      rescheduled_from_id: bookingId,
+      notes: String(notes || existing.notes || ''),
+      updated_by: adminEmail,
+      created_at: nowIso,
+      updated_at: nowIso
+    })
+    .select('*')
+    .single();
+
+  if (insErr) {
+    throw new Error(`Failed to reschedule booking: ${insErr.message}`);
+  }
+  return created;
+}
+
+export async function adminMarkCallOutcome(supabase, actor, { bookingId, outcome, notes = '' }) {
+  const adminEmail = await assertAdminUser(supabase, actor);
+  if (!['completed', 'missed'].includes(outcome)) {
+    throw new Error('Outcome must be "completed" or "missed".');
+  }
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('call_bookings')
+    .update({
+      status: outcome,
+      completed_at: nowIso,
+      notes: String(notes || ''),
+      updated_by: adminEmail,
+      updated_at: nowIso
+    })
+    .eq('id', bookingId)
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to mark booking outcome: ${error.message}`);
+  }
+  return data;
+}

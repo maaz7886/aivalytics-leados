@@ -99,12 +99,21 @@ export function isWithin24HourWindow(lastIncomingAt, nowMs = Date.now()) {
   if (!lastIncomingAt) return false;
   const ms = Date.parse(String(lastIncomingAt));
   if (!Number.isFinite(ms)) return false;
-  return nowMs - ms <= TWENTY_FOUR_HOURS_MS && nowMs >= ms;
+  return nowMs - ms <= TWENTY_FOUR_HOURS_MS && ms - nowMs <= 60 * 1000;
 }
 
 function buildMetaSendPayload(
   { normPhone, metaUserId },
-  { messageType, textBody, templateName, templateLanguage = 'en', templateComponents = [] }
+  {
+    messageType,
+    textBody,
+    templateName,
+    templateLanguage = 'en',
+    templateComponents = [],
+    buttons = [],
+    listButtonText = 'Select',
+    sections = []
+  }
 ) {
   const targetField = normPhone
     ? { to: String(normPhone).replace(/^\+/, '') }
@@ -122,6 +131,60 @@ function buildMetaSendPayload(
       }
     };
   }
+
+  if (messageType === 'interactive_buttons') {
+    return {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      ...targetField,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: String(textBody || '').slice(0, 1024) },
+        action: {
+          buttons: (buttons || []).slice(0, 3).map((b) => ({
+            type: 'reply',
+            reply: {
+              id: String(b.id).slice(0, 256),
+              title: String(b.title).slice(0, 20)
+            }
+          }))
+        }
+      }
+    };
+  }
+
+  if (messageType === 'interactive_list') {
+    let remainingRows = 10;
+    const boundedSections = (sections || []).slice(0, 10).map((sec) => {
+      const rows = (sec.rows || []).slice(0, remainingRows).map((r) => ({
+        id: String(r.id).slice(0, 200),
+        title: String(r.title).slice(0, 24),
+        ...(r.description ? { description: String(r.description).slice(0, 72) } : {})
+      }));
+      remainingRows -= rows.length;
+      return {
+        title: String(sec.title || 'Options').slice(0, 24),
+        rows
+      };
+    }).filter((s) => s.rows.length > 0);
+
+    return {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      ...targetField,
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: String(textBody || '').slice(0, 4096) },
+        action: {
+          button: String(listButtonText || 'Select').slice(0, 20),
+          sections: boundedSections
+        }
+      }
+    };
+  }
+
   return {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
@@ -146,9 +209,13 @@ export async function sendWhatsAppMessage(
     templateName = '',
     templateLanguage = 'en',
     templateComponents = [],
+    buttons = [],
+    listButtonText = 'Select',
+    sections = [],
     senderKind = 'staff',
     senderName = '',
     isAutomation = false,
+    allowOptOutConfirmation = false,
     clientSendId = '',
     nowMs = Date.now()
   },
@@ -197,15 +264,17 @@ export async function sendWhatsAppMessage(
     if (!settings.automation_enabled) {
       return { sent: false, blocked: true, reason: 'automation_disabled' };
     }
-    if (conv.automation_status !== 'active') {
-      return { sent: false, blocked: true, reason: `conversation_${conv.automation_status}` };
-    }
-    if (conv.needs_review) {
-      return { sent: false, blocked: true, reason: 'conversation_needs_review' };
+    if (!allowOptOutConfirmation) {
+      if (conv.automation_status !== 'active') {
+        return { sent: false, blocked: true, reason: `conversation_${conv.automation_status}` };
+      }
+      if (conv.needs_review) {
+        return { sent: false, blocked: true, reason: 'conversation_needs_review' };
+      }
     }
   }
 
-  if (conv.opted_out) {
+  if (conv.opted_out && !allowOptOutConfirmation) {
     return { sent: false, blocked: true, reason: 'opted_out' };
   }
 
@@ -303,7 +372,7 @@ export async function sendWhatsAppMessage(
   const url = `${GRAPH_BASE_URL}/${encodeURIComponent(phoneNumberId)}/messages`;
   const apiBody = buildMetaSendPayload(
     { normPhone, metaUserId: cleanMetaId },
-    { messageType, textBody, templateName, templateLanguage, templateComponents }
+    { messageType, textBody, templateName, templateLanguage, templateComponents, buttons, listButtonText, sections }
   );
 
   let attempt = 0;
@@ -371,6 +440,11 @@ export async function sendWhatsAppMessage(
         p_meta_user_id: null,
         p_pause_automation: false
       });
+
+      // Automatic messages must NOT increment journey_whatsapp_count; staff messages count once
+      if (!isAutomation && (senderKind === 'staff' || senderKind === 'phone_app') && conv.lead_id) {
+        await supabase.rpc('increment_lead_whatsapp_count', { p_lead_id: conv.lead_id });
+      }
 
       return { sent: true, messageId: msgId, waMessageId, deliveryStatus: finalStatus };
     }

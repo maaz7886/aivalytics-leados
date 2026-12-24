@@ -272,6 +272,10 @@ async function setupLocalTestDb() {
   await db.exec(sqlPartA);
   await db.exec(sqlPartA); // Run twice to verify idempotency
 
+  const sqlP3 = fs.readFileSync('supabase/migrations/20261228_whatsapp_phase3.sql', 'utf8');
+  await db.exec(sqlP3);
+  await db.exec(sqlP3); // Run twice to verify idempotency
+
   await db.exec(`
     INSERT INTO public.leados_access_roster (email, role, assigned_salesperson) VALUES
       ('admin@example.test', 'admin', NULL),

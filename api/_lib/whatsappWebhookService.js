@@ -13,6 +13,7 @@ import {
   normalizeWhatsAppPhone,
   redactWhatsAppError
 } from './whatsappSender.js';
+import { handleInboundPhase3Flow } from './whatsappFlowService.js';
 
 function unixSecToIso(sec) {
   const n = Number(sec);
@@ -427,7 +428,7 @@ async function handleStatusUpdate(supabase, st) {
   return { updated: true, status: nextStatus };
 }
 
-async function processChange(supabase, change, expectedPhoneNumberId) {
+async function processChange(supabase, change, expectedPhoneNumberId, sendOpts = {}) {
   const field = String(change?.field || '');
   const value = change?.value || {};
   const metaPhoneId = String(value.metadata?.phone_number_id || '');
@@ -490,22 +491,25 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
         sender_name: contactName || normalizeWhatsAppPhone(phone, { fromMeta: true }) || metaUserId || 'Lead',
         meta_timestamp: msgIso,
         applied_to_conversation: false,
+        flow_processed: false,
         created_at: msgIso
       });
 
+      let needsFlow = true;
       if (msgErr) {
         if (msgErr.code === '23505') {
           const { data: existingMsg } = await supabase
             .from('whatsapp_messages')
-            .select('id, applied_to_conversation')
+            .select('id, applied_to_conversation, flow_processed')
             .eq('wa_message_id', wamid)
             .maybeSingle();
-          if (!existingMsg || existingMsg.applied_to_conversation) {
+          if (!existingMsg || (existingMsg.applied_to_conversation && existingMsg.flow_processed)) {
             results.push({ type: 'message', wamid, duplicate: true });
             continue;
           }
           savedMsgId = existingMsg.id;
-          needsConversationUpdate = true;
+          needsConversationUpdate = !existingMsg.applied_to_conversation;
+          needsFlow = !existingMsg.flow_processed;
         } else {
           throw new Error(`Failed to save inbound WhatsApp message: ${msgErr.message}`);
         }
@@ -530,6 +534,29 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
           .eq('id', savedMsgId);
         if (appliedErr) {
           throw new Error(`Failed to mark inbound message applied_to_conversation: ${appliedErr.message}`);
+        }
+      }
+
+      if (needsFlow) {
+        const { data: latestConv } = await supabase
+          .from('whatsapp_conversations')
+          .select('*')
+          .eq('id', conv.id)
+          .single();
+        await handleInboundPhase3Flow(
+          supabase,
+          { conv: latestConv || conv, msg, wamid, messageType, textBody },
+          {
+            ...sendOpts,
+            nowMs: Math.max(sendOpts.nowMs || 0, Date.parse(msgIso) || 0) || Date.now()
+          }
+        );
+        const { error: flowDoneErr } = await supabase
+          .from('whatsapp_messages')
+          .update({ flow_processed: true })
+          .eq('id', savedMsgId);
+        if (flowDoneErr) {
+          throw new Error(`Failed to mark inbound message flow_processed: ${flowDoneErr.message}`);
         }
       }
 
@@ -631,6 +658,10 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
         throw new Error(`Failed to mark echo applied_to_conversation: ${appliedErr.message}`);
       }
 
+      if (conv.lead_id) {
+        await supabase.rpc('increment_lead_whatsapp_count', { p_lead_id: conv.lead_id });
+      }
+
       results.push({ type: 'smb_message_echo', wamid, conversationId: conv.id, paused: true });
     }
   }
@@ -646,14 +677,14 @@ async function processChange(supabase, change, expectedPhoneNumberId) {
   return { ignored: false, results };
 }
 
-async function runClaimedEvent(supabase, eventId, payload, expectedPhoneNumberId) {
+async function runClaimedEvent(supabase, eventId, payload, expectedPhoneNumberId, sendOpts = {}) {
   const allResults = [];
   let anyProcessed = false;
 
   try {
     for (const entry of payload?.entry || []) {
       for (const change of entry?.changes || []) {
-        const res = await processChange(supabase, change, expectedPhoneNumberId);
+        const res = await processChange(supabase, change, expectedPhoneNumberId, sendOpts);
         allResults.push(res);
         if (!res.ignored) anyProcessed = true;
       }
@@ -699,7 +730,8 @@ export async function processWhatsAppWebhookPayload(
   payload,
   {
     expectedPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || DEFAULT_WHATSAPP_PHONE_NUMBER_ID,
-    staleAfterSeconds = 300
+    staleAfterSeconds = 300,
+    sendOpts = {}
   } = {}
 ) {
   const rawStr = JSON.stringify(payload || {});
@@ -741,7 +773,7 @@ export async function processWhatsAppWebhookPayload(
     };
   }
 
-  return runClaimedEvent(supabase, claim.event_id, payload, expectedPhoneNumberId);
+  return runClaimedEvent(supabase, claim.event_id, payload, expectedPhoneNumberId, sendOpts);
 }
 
 /**
@@ -752,7 +784,8 @@ export async function retryFailedWhatsAppEvents(
   {
     limit = 20,
     staleAfterSeconds = 300,
-    expectedPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || DEFAULT_WHATSAPP_PHONE_NUMBER_ID
+    expectedPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || DEFAULT_WHATSAPP_PHONE_NUMBER_ID,
+    sendOpts = {}
   } = {}
 ) {
   const { data: events, error } = await supabase
@@ -787,7 +820,7 @@ export async function retryFailedWhatsAppEvents(
 
     summary.attempted++;
     try {
-      await runClaimedEvent(supabase, claim.event_id, evt.payload, expectedPhoneNumberId);
+      await runClaimedEvent(supabase, claim.event_id, evt.payload, expectedPhoneNumberId, sendOpts);
       summary.processed++;
     } catch {
       summary.failed++;
