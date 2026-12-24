@@ -3,24 +3,45 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, Download } from 'lucide-react';
 import type { Lead } from '../types';
 import { Button } from './ui/Button';
-import { drawOfferCard, offerCardDetails, type OfferCardDetails } from '../utils/offerCard';
+import { drawOfferCard, offerCardDetails, DEFAULT_BATCH, SEATS_PER_BATCH, type OfferBatch, type OfferCardDetails } from '../utils/offerCard';
 
 const FIELDS: Array<{ key: keyof OfferCardDetails; label: string }> = [
   { key: 'name', label: 'Name' },
   { key: 'role', label: 'Role today' },
   { key: 'experience', label: 'Experience' },
   { key: 'city', label: 'City' },
-  { key: 'goal', label: 'Goal' },
-  { key: 'challenge', label: 'What they want to solve' }
+  { key: 'goal', label: 'Goal' }
 ];
+
+// Start date and seats are kept in this browser, so they are typed once, not for every lead
+const BATCH_KEY = 'leados_offer_batch';
+
+const savedBatch = (): OfferBatch => {
+  try {
+    return { ...DEFAULT_BATCH, ...JSON.parse(localStorage.getItem(BATCH_KEY) || '{}') };
+  } catch {
+    return DEFAULT_BATCH;
+  }
+};
 
 export const OfferCardModal: React.FC<{ lead: Lead; onClose: () => void }> = ({ lead, onClose }) => {
   const [details, setDetails] = useState(() => offerCardDetails(lead));
+  const [batch, setBatch] = useState(savedBatch);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
+  const changeBatch = (change: Partial<OfferBatch>) => {
+    const next = { ...batch, ...change };
+    setBatch(next);
+    try {
+      localStorage.setItem(BATCH_KEY, JSON.stringify(next));
+    } catch {
+      // Storage is blocked: the values still apply to this card
+    }
+  };
+
   useEffect(() => {
-    if (canvasRef.current) drawOfferCard(canvasRef.current, details);
-  }, [details]);
+    if (canvasRef.current) drawOfferCard(canvasRef.current, details, batch);
+  }, [details, batch]);
 
   const download = () => {
     const link = document.createElement('a');
@@ -51,6 +72,28 @@ export const OfferCardModal: React.FC<{ lead: Lead; onClose: () => void }> = ({ 
               />
             </label>
           ))}
+          <div className="grid grid-cols-2 gap-2 border-t border-[#E6E6E3] pt-2.5">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-[#B42318]">Session starts</span>
+              <input
+                type="text"
+                value={batch.startDate}
+                onChange={(e) => changeBatch({ startDate: e.target.value })}
+                className="w-full h-8 px-2 border border-[#E6E6E3] rounded"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-[#B42318]">Seats available (of {SEATS_PER_BATCH})</span>
+              <input
+                type="number"
+                min={0}
+                max={SEATS_PER_BATCH}
+                value={batch.seatsLeft}
+                onChange={(e) => changeBatch({ seatsLeft: e.target.value })}
+                className="w-full h-8 px-2 border border-[#E6E6E3] rounded"
+              />
+            </label>
+          </div>
           <Button type="button" variant="primary" onClick={download} className="w-full">
             <Download className="w-4 h-4 mr-1.5" />
             Download image

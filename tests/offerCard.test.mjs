@@ -8,7 +8,6 @@ test('the card carries only details the lead really has', () => {
     role: 'Analyst',
     experience: '',
     city: '',
-    goal: '',
-    challenge: ''
+    goal: ''
   });
 });

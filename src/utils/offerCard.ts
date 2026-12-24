@@ -9,8 +9,17 @@ export interface OfferCardDetails {
   experience: string;
   city: string;
   goal: string;
-  challenge: string;
 }
+
+/** The batch being sold: the same for every lead, and changed as seats fill. */
+export interface OfferBatch {
+  startDate: string;
+  seatsLeft: string;
+}
+
+export const SEATS_PER_BATCH = 30;
+export const AI_PM_BOOKING_AMOUNT = 8999;
+export const DEFAULT_BATCH: OfferBatch = { startDate: '9 January 2027', seatsLeft: '15' };
 
 /** Only what the lead record really holds; anything unknown stays blank and is left off the card. */
 export function offerCardDetails(lead: Partial<Lead>): OfferCardDetails {
@@ -19,8 +28,7 @@ export function offerCardDetails(lead: Partial<Lead>): OfferCardDetails {
     role: (lead.currentRole || '').trim(),
     experience: lead.yearsOfExperience ? `${lead.yearsOfExperience} years` : '',
     city: (lead.city || '').trim(),
-    goal: (lead.primaryGoal || '').trim(),
-    challenge: (lead.mainChallenge || '').trim()
+    goal: (lead.primaryGoal || '').trim()
   };
 }
 
@@ -33,7 +41,7 @@ const PAPER = '#F9F7F2';
 const MINT = '#7CF2B0';
 const SOFT = '#A9C4B6';
 
-export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetails): void {
+export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetails, batch: OfferBatch): void {
   canvas.width = W;
   canvas.height = H;
   const c = canvas.getContext('2d');
@@ -98,15 +106,14 @@ export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetai
     ['Role today', details.role],
     ['Experience', details.experience],
     ['City', details.city],
-    ['Your goal', details.goal],
-    ['To solve', details.challenge]
+    ['Your goal', details.goal]
   ]
     .filter(([, value]) => value.trim())
     .map(([label, value]) => ({ label, lines: wrap(value.trim(), 28, INNER - 280, 2) }));
   const rowsHeight = rows.reduce((h, r) => h + 28 + r.lines.length * 36, 0);
   const cardHeight = 170 + rowsHeight;
   // Spare height is shared between the sections, so a card with few details is not top-heavy
-  const gap = Math.max(36, Math.min(130, (825 - cardHeight) / 3));
+  const gap = Math.max(24, Math.min(110, (626 - cardHeight) / 3));
   let y = 460;
   box(LEFT, y, INNER, cardHeight, 36, PAPER);
   const fullName = details.name || 'Your name';
@@ -148,15 +155,32 @@ export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetai
   });
   y += 110 + gap;
 
-  const feeY = Math.min(y, 1600);
-  box(LEFT, feeY, INNER, 210, 32, MINT);
-  text('PROGRAMME FEE', LEFT + 40, feeY + 58, 20, INK, 800);
-  text(`₹${AI_PM_PROGRAM_FEE.toLocaleString('en-IN')}`, LEFT + 40, feeY + 138, 78, INK, 800);
-  text('In full or in two instalments', LEFT + 40, feeY + 178, 23, INK, 700);
-  box(W - LEFT - 240, feeY + 32, 200, 146, 20, INK);
-  ['Try the', 'simulation', 'first →'].forEach((line, i) =>
-    text(line, W - LEFT - 140, feeY + 76 + i * 37, 26, '#FFFFFF', 800, 'center')
-  );
+  // Start date and seats, in red so they stand out
+  const startDate = batch.startDate.trim();
+  const seats = batch.seatsLeft.trim();
+  const columns = [
+    startDate && { label: 'NEW BATCH STARTS', value: startDate },
+    seats && { label: 'SEATS AVAILABLE', value: `${seats} of ${SEATS_PER_BATCH}` }
+  ].filter((column): column is { label: string; value: string } => Boolean(column));
+  if (columns.length) {
+    box(LEFT, y, INNER, 170, 32, '#D92D20');
+    columns.forEach((column, i) => {
+      const width = INNER / columns.length;
+      const x = LEFT + width * i + width / 2;
+      text(column.label, x, y + 58, 22, '#FFE4E1', 800, 'center');
+      text(column.value, x, y + 128, fitted(column.value, 58, width - 50), '#FFFFFF', 800, 'center');
+    });
+    y += 194;
+  }
+
+  const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
+  box(LEFT, y, INNER, 210, 32, MINT);
+  text('PROGRAMME FEE', LEFT + 40, y + 58, 20, INK, 800);
+  text(money(AI_PM_PROGRAM_FEE), LEFT + 40, y + 138, 78, INK, 800);
+  text('In full or in two instalments', LEFT + 40, y + 178, 23, INK, 700);
+  box(W - LEFT - 370, y + 30, 340, 150, 22, INK);
+  text('BOOK YOUR SEAT WITH', W - LEFT - 200, y + 76, 20, SOFT, 800, 'center');
+  text(money(AI_PM_BOOKING_AMOUNT), W - LEFT - 200, y + 146, 58, '#FFFFFF', 800, 'center');
 
   text('BUILD · LEARN · DEPLOY', LEFT, 1860, 22, SOFT, 700);
   text('WhatsApp 7774978867', W - LEFT, 1860, 22, SOFT, 700, 'right');
