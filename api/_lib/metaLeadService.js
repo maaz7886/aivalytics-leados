@@ -29,6 +29,8 @@ export function getAllowedFormIds() {
 export const ALLOWED_FORM_IDS = getAllowedFormIds();
 
 export const QUALIFIED_FORM_ID = '1018919600692546';
+// Every new Sheet and Meta form lead is assigned to this salesperson.
+export const NEW_LEAD_ASSIGNEE = 'Maaz Sales';
 export const DEFAULT_IMPORT_LEADS_FROM = '2026-12-24T00:00:00+05:30';
 const SCHEMA_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
@@ -634,7 +636,7 @@ export async function upsertMetaLead(rawLead, schema) {
     source: 'meta_lead_ads',
     program_id: 'ai-pm',
     program_name: 'AI-Native Product Management',
-    assigned_salesperson: 'Yameen',
+    assigned_salesperson: NEW_LEAD_ASSIGNEE,
     campaign_id: rawLead.campaign_id ? String(rawLead.campaign_id) : '',
     campaign_name: rawLead.campaign_name || '',
     meta_campaign: rawLead.campaign_name || '',
