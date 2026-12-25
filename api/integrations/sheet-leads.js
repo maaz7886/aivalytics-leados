@@ -3,7 +3,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { evaluateImportCutoff, recordDuplicateLeadReview, redactSyncErrorMessage } from '../_lib/metaLeadService.js';
+import { NEW_LEAD_ASSIGNEE, evaluateImportCutoff, recordDuplicateLeadReview, redactSyncErrorMessage } from '../_lib/metaLeadService.js';
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
@@ -278,54 +278,6 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Batch size exceeds maximum of 100 lead rows per request.' });
     }
 
-    // 2. Fetch Active Sales Reps for Capacity-Aware Auto-Assignment
-    let activeReps = [];
-    try {
-      const { data: dbProfiles } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('role', 'Salesperson')
-        .eq('status', 'Active');
-
-      if (dbProfiles && dbProfiles.length > 0) {
-        activeReps = dbProfiles.map((p) => ({
-          name: p.full_name || p.name,
-          email: p.email,
-          capacity: p.daily_lead_capacity || 30
-        }));
-      }
-    } catch {}
-
-    const usingFallbackReps = activeReps.length === 0;
-    if (usingFallbackReps) {
-      activeReps = [
-        { name: 'Yameen', email: 'yameen@aivalytics.io', capacity: 35, programs: ['ai-pm'] },
-        { name: 'Maaz Sales', email: 'maazaivalytics@gmail.com', capacity: 35, programs: ['ai-pm', 'workshop-3day'] },
-        { name: 'Hari', email: 'hari@aivalytics.io', capacity: 30, programs: ['workshop-3day'] },
-        { name: 'Khurram', email: 'khurram@aivalytics.io', capacity: 30, programs: ['workshop-3day'] },
-        { name: 'Jay', email: 'jay@aivalytics.io', capacity: 35, programs: ['workshop-3day'] }
-      ];
-    }
-
-    // Fetch today's count per rep to respect daily capacity
-    const todayIso = new Date().toISOString().substring(0, 10);
-    const repTodayCounts = {};
-    activeReps.forEach((r) => (repTodayCounts[r.name] = 0));
-
-    try {
-      const { data: todayLeads } = await supabase
-        .from('leads')
-        .select('assigned_salesperson')
-        .gte('created_at', `${todayIso}T00:00:00.000Z`);
-
-      (todayLeads || []).forEach((l) => {
-        if (l.assigned_salesperson && repTodayCounts[l.assigned_salesperson] !== undefined) {
-          repTodayCounts[l.assigned_salesperson]++;
-        }
-      });
-    } catch {}
-
-    let roundRobinIdx = 0;
     const results = [];
     let successCount = 0;
     let errorCount = 0;
@@ -400,28 +352,7 @@ export default async function handler(req, res) {
         const capturedMs = cutoffCheck.createdMs;
         const capturedAt = new Date(capturedMs).toISOString();
 
-        // 5. AUTO-ASSIGN LOGIC (Respecting Program Scope & Daily Capacity)
-        const eligibleReps = usingFallbackReps
-          ? activeReps.filter((r) => r.programs.includes(progInfo.programId))
-          : activeReps;
-        const candidatePool = eligibleReps.length > 0 ? eligibleReps : activeReps;
-
-        let assignedRep = null;
-        for (let i = 0; i < candidatePool.length; i++) {
-          const rep = candidatePool[(roundRobinIdx + i) % candidatePool.length];
-          const currentCount = repTodayCounts[rep.name] || 0;
-          if (currentCount < rep.capacity) {
-            assignedRep = rep.name;
-            repTodayCounts[rep.name] = currentCount + 1;
-            roundRobinIdx = (roundRobinIdx + i + 1) % candidatePool.length;
-            break;
-          }
-        }
-
-        // Fallback to first eligible rep if all are at capacity
-        if (!assignedRep) {
-          assignedRep = candidatePool[0]?.name || 'Yameen';
-        }
+        const assignedRep = NEW_LEAD_ASSIGNEE;
 
         const newLeadId = `lead-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
 
@@ -476,7 +407,6 @@ export default async function handler(req, res) {
           .single();
         if (insertErr) {
           if (insertErr.code === '21000' || String(insertErr.message || '').includes('Multiple LeadOS records match')) {
-            repTodayCounts[assignedRep] = Math.max(0, (repTodayCounts[assignedRep] || 0) - 1);
             const review = await recordDuplicateLeadReview(supabase, {
               source: 'google_sheet',
               row: insertPayload,
@@ -496,7 +426,6 @@ export default async function handler(req, res) {
         }
 
         if (!saved.inserted) {
-          repTodayCounts[assignedRep] = Math.max(0, (repTodayCounts[assignedRep] || 0) - 1);
           results.push({
             rowId,
             status: 'Synced',
@@ -535,8 +464,7 @@ export default async function handler(req, res) {
               performed_by_name: 'Auto-Assign Engine',
               details: {
                 assignedTo: assignedRep,
-                method: 'Round-Robin Capacity Allocation',
-                todayCount: repTodayCounts[assignedRep]
+                method: 'Fixed new-lead owner'
               },
               created_at: nowIso
             }

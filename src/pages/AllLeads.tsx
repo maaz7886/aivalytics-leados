@@ -211,7 +211,7 @@ export default function AllLeads() {
   const [newLeadPhone, setNewLeadPhone] = useState('');
   const [newLeadEmail, setNewLeadEmail] = useState('');
   const [newLeadProgram, setNewLeadProgram] = useState('AI-Native Project Management');
-  const [newLeadAssignee, setNewLeadAssignee] = useState('');
+  const [newLeadAssignee, setNewLeadAssignee] = useState('Maaz Sales');
 
   // Close Popovers on Outside Click
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -565,7 +565,7 @@ export default function AllLeads() {
       programId: newLeadProgram.toLowerCase().includes('builder') ? 'workshop-3day' : 'ai-pm',
       programName: newLeadProgram,
       crmStage: 'New Lead',
-      assignedSalesperson: newLeadAssignee || (canManage ? '' : currentUser?.name || ''),
+      assignedSalesperson: newLeadAssignee || (canManage ? 'Maaz Sales' : currentUser?.name || ''),
       source: 'Direct Manual Entry',
       dateCaptured: nowIso,
       journeyEnteredAt: nowIso,
@@ -581,7 +581,7 @@ export default function AllLeads() {
     setNewLeadName('');
     setNewLeadPhone('');
     setNewLeadEmail('');
-    setNewLeadAssignee('');
+    setNewLeadAssignee('Maaz Sales');
     setIsAddLeadModalOpen(false);
   };
 
