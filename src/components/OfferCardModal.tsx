@@ -3,7 +3,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, Download } from 'lucide-react';
 import type { Lead } from '../types';
 import { Button } from './ui/Button';
-import { drawOfferCard, offerCardDetails, DEFAULT_BATCH, SEATS_PER_BATCH, printableSeats, startDateHasPassed, type OfferBatch, type OfferCardDetails } from '../utils/offerCard';
+import { AI_PM_PROGRAM_FEE } from '../utils/offeringTemplates';
+import { drawOfferCard, offerCardDetails, DEFAULT_BATCH, SEATS_PER_BATCH, printableSeats, startDateHasPassed, offerPrice, OFFER_PRICES, AI_PM_BOOKING_AMOUNT, type OfferBatch, type OfferCardDetails } from '../utils/offerCard';
 
 const FIELDS: Array<{ key: keyof OfferCardDetails; label: string }> = [
   { key: 'name', label: 'Name' },
@@ -27,6 +28,9 @@ const savedBatch = (): OfferBatch => {
 export const OfferCardModal: React.FC<{ lead: Lead; onClose: () => void }> = ({ lead, onClose }) => {
   const [details, setDetails] = useState(() => offerCardDetails(lead));
   const [batch, setBatch] = useState(savedBatch);
+  // Not saved: each lead starts at the full fee, so one person's discount never carries to the next
+  const [priceText, setPriceText] = useState(String(AI_PM_PROGRAM_FEE));
+  const offer = offerPrice(priceText);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const changeBatch = (change: Partial<OfferBatch>) => {
@@ -40,8 +44,8 @@ export const OfferCardModal: React.FC<{ lead: Lead; onClose: () => void }> = ({ 
   };
 
   useEffect(() => {
-    if (canvasRef.current) drawOfferCard(canvasRef.current, details, batch);
-  }, [details, batch]);
+    if (canvasRef.current) drawOfferCard(canvasRef.current, details, batch, offerPrice(priceText));
+  }, [details, batch, priceText]);
 
   const download = () => {
     const link = document.createElement('a');
@@ -102,7 +106,44 @@ export const OfferCardModal: React.FC<{ lead: Lead; onClose: () => void }> = ({ 
               Seats must be 1 to {SEATS_PER_BATCH}. They are left off the card until then.
             </p>
           )}
-          <Button type="button" variant="primary" onClick={download} className="w-full">
+          <div className="space-y-1.5 border-t border-[#E6E6E3] pt-2.5">
+            <span className="text-[11px] font-semibold">Price offered</span>
+            <div className="grid grid-cols-3 gap-2">
+              {OFFER_PRICES.map((amount) => (
+                <button
+                  key={amount}
+                  type="button"
+                  aria-pressed={offer?.price === amount}
+                  onClick={() => setPriceText(String(amount))}
+                  className={`h-8 border rounded font-semibold ${offer?.price === amount ? 'bg-[#0F1F18] text-white border-[#0F1F18]' : 'border-[#E6E6E3] hover:bg-[#F3F4F6]'}`}
+                >
+                  ₹{amount.toLocaleString('en-IN')}
+                </button>
+              ))}
+            </div>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-[#6B6B66]">Or type a custom price (₹)</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={priceText}
+                onChange={(e) => setPriceText(e.target.value)}
+                className="w-full h-8 px-2 border border-[#E6E6E3] rounded"
+              />
+            </label>
+            {offer ? (
+              <p className="text-[11px] text-[#6B6B66]">
+                {offer.saving > 0
+                  ? `${offer.percentOff}% off · saves ₹${offer.saving.toLocaleString('en-IN')}`
+                  : 'Full price, no discount.'}
+              </p>
+            ) : (
+              <p role="alert" className="text-[11px] text-[#B42318]">
+                Enter a price from ₹{AI_PM_BOOKING_AMOUNT.toLocaleString('en-IN')} to ₹{AI_PM_PROGRAM_FEE.toLocaleString('en-IN')}.
+              </p>
+            )}
+          </div>
+          <Button type="button" variant="primary" onClick={download} disabled={!offer} className="w-full">
             <Download className="w-4 h-4 mr-1.5" />
             Download image
           </Button>

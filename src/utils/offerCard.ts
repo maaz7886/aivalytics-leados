@@ -21,6 +21,24 @@ export const SEATS_PER_BATCH = 30;
 export const AI_PM_BOOKING_AMOUNT = 8999;
 export const DEFAULT_BATCH: OfferBatch = { startDate: '9 January 2027', seatsLeft: '15' };
 
+/** The prices a caller can offer in one click; any other amount can be typed. */
+export const OFFER_PRICES = [AI_PM_PROGRAM_FEE, 49999, 34999];
+
+export interface OfferPrice {
+  price: number;
+  saving: number;
+  percentOff: number;
+}
+
+/** A printable price: whole rupees from the booking amount up to the full fee, otherwise nothing. */
+export function offerPrice(value: string): OfferPrice | null {
+  const price = Number(value.replace(/[₹,\s]/g, ''));
+  if (!Number.isInteger(price) || price < AI_PM_BOOKING_AMOUNT || price > AI_PM_PROGRAM_FEE) return null;
+  const saving = AI_PM_PROGRAM_FEE - price;
+  // Rounded down, so the card never claims a bigger discount than it gives
+  return { price, saving, percentOff: Math.floor((saving * 100) / AI_PM_PROGRAM_FEE) };
+}
+
 // Meta form answers arrive as codes such as project_/_program_management
 const readable = (value: string) => {
   const text = value.trim();
@@ -70,7 +88,7 @@ const PAPER = '#F9F7F2';
 const MINT = '#7CF2B0';
 const SOFT = '#A9C4B6';
 
-export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetails, batch: OfferBatch): void {
+export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetails, batch: OfferBatch, offer: OfferPrice | null): void {
   canvas.width = W;
   canvas.height = H;
   const c = canvas.getContext('2d');
@@ -204,9 +222,27 @@ export function drawOfferCard(canvas: HTMLCanvasElement, details: OfferCardDetai
 
   const money = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
   box(LEFT, y, INNER, 210, 32, MINT);
-  text('PROGRAMME FEE', LEFT + 40, y + 58, 20, INK, 800);
-  text(money(AI_PM_PROGRAM_FEE), LEFT + 40, y + 138, 78, INK, 800);
-  text('In full or in two instalments', LEFT + 40, y + 178, 23, INK, 700);
+  if (offer && offer.saving > 0) {
+    text('YOUR OFFER PRICE', LEFT + 40, y + 44, 20, INK, 800);
+    const full = money(AI_PM_PROGRAM_FEE);
+    text(full, LEFT + 40, y + 84, 32, '#3D5248', 700);
+    const fullWidth = c.measureText(full).width;
+    c.fillStyle = '#D92D20';
+    c.fillRect(LEFT + 36, y + 72, fullWidth + 8, 4);
+    if (offer.percentOff > 0) {
+      const badge = `${offer.percentOff}% OFF`;
+      c.font = font(24, 800);
+      const badgeWidth = c.measureText(badge).width + 32;
+      box(LEFT + 62 + fullWidth, y + 54, badgeWidth, 40, 20, '#D92D20');
+      text(badge, LEFT + 62 + fullWidth + badgeWidth / 2, y + 83, 24, '#FFFFFF', 800, 'center');
+    }
+    text(money(offer.price), LEFT + 40, y + 160, 78, INK, 800);
+    text(`You save ${money(offer.saving)} · two instalments`, LEFT + 40, y + 194, 21, INK, 700);
+  } else {
+    text('PROGRAMME FEE', LEFT + 40, y + 58, 20, INK, 800);
+    if (offer) text(money(offer.price), LEFT + 40, y + 138, 78, INK, 800);
+    text('In full or in two instalments', LEFT + 40, y + 178, 23, INK, 700);
+  }
   box(W - LEFT - 370, y + 30, 340, 150, 22, INK);
   text('BOOK YOUR SEAT WITH', W - LEFT - 200, y + 76, 20, SOFT, 800, 'center');
   text(money(AI_PM_BOOKING_AMOUNT), W - LEFT - 200, y + 146, 58, '#FFFFFF', 800, 'center');
