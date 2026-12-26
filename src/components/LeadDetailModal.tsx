@@ -9,6 +9,7 @@ import {
 } from '../utils/offeringTemplates';
 import LeadTimeline from './LeadTimeline';
 import { LeadJourneySection } from './LeadJourneySection';
+import { LeadRemarks } from './LeadRemarks';
 import { getDaysInFunnel, getLimitState } from '../utils/leadJourney';
 import {
   Phone,
@@ -421,6 +422,8 @@ export default function LeadDetailModal({
                 </div>
               )}
             </div>
+
+            <LeadRemarks key={lead.id} lead={lead} />
 
             {/* Quick Note Input */}
             <form onSubmit={handleAddNote} className="space-y-2">

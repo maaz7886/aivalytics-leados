@@ -14,11 +14,19 @@ import {
 import { LostReasonModal } from './LostReasonModal';
 import { LeadJourneySection } from './LeadJourneySection';
 import { CallLogForm } from './CallLogForm';
+import { LeadRemarks } from './LeadRemarks';
 import { AfterCallMessages } from './AfterCallMessages';
 import { evaluateScoringRules } from '../services/leadIngestionService';
 import { getDaysInFunnel, getJourneyStageNumber, JOURNEY_STAGES } from '../utils/leadJourney';
 import { STAGE_GUIDANCE } from '../utils/stageGuidance';
-import { CALL_OUTCOMES, isConnectedOutcome, isExitOutcome, type CallOutcomeValue } from '../utils/callOutcome';
+import {
+  CALL_OUTCOMES,
+  isConnectedOutcome,
+  isExitOutcome,
+  type CallOutcomeValue,
+  primaryOutcome,
+  toggleOutcome
+} from '../utils/callOutcome';
 
 const OPENERS: Record<number, (name: string) => string> = {
   1: (n) => `Hi ${n}, you asked about our programme. Is this a good time for two minutes?`,
@@ -53,7 +61,8 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   const queued = fixedQueue[currentIndex] || null;
   const currentLead = queued ? allLeads.find((l) => l.id === queued.id) || queued : null;
 
-  const [outcome, setOutcome] = useState<CallOutcomeValue | ''>('');
+  const [outcomes, setOutcomes] = useState<CallOutcomeValue[]>([]);
+  const outcome = primaryOutcome(outcomes);
   const [savedOutcome, setSavedOutcome] = useState<CallOutcomeValue | null>(null);
   const [toast, setToast] = useState('');
   const [callStartedAt, setCallStartedAt] = useState<number | null>(null);
@@ -67,7 +76,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
 
   const goTo = (index: number, message = '') => {
     setCurrentIndex(Math.max(0, Math.min(index, fixedQueue.length)));
-    setOutcome('');
+    setOutcomes([]);
     setSavedOutcome(null);
     setCallStartedAt(null);
     setSeconds(0);
@@ -103,7 +112,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
       const picked = CALL_OUTCOMES[Number(e.key) - 1];
       if (e.key === 'Escape') onClose();
       else if (e.key === 'n' || e.key === 'N') goTo(currentIndex + 1);
-      else if (picked && !savedOutcome) setOutcome(picked.value);
+      else if (picked && !savedOutcome) setOutcomes((prev) => toggleOutcome(prev, picked.value));
       else if (e.key === 'Enter' && !['BUTTON', 'A', 'SUMMARY'].includes(target.tagName)) {
         logRef.current?.querySelector('form')?.requestSubmit();
       }
@@ -166,13 +175,12 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   const dueInfo = formatRelativeDue(currentLead.nextStepAt || currentLead.nextTask?.dueDateTime || currentLead.nextFollowUp);
   const firstName = currentLead.fullName.split(' ')[0];
   const stageNum = getJourneyStageNumber(currentLead);
-  const lastNote = currentLead.callNotesHistory?.[0]?.rawNotes;
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const phoneDigits = (currentLead.phone || '').replace(/\D/g, '');
 
   const handleSaved = (saved: CallOutcomeValue) => {
     setCallStartedAt(null);
-    setOutcome('');
+    setOutcomes([]);
     // A connected call has messages to send, so the caller moves on when ready.
     if (isConnectedOutcome(saved) && !isExitOutcome(saved)) setSavedOutcome(saved);
     else goTo(currentIndex + 1, `${firstName} saved.`);
@@ -368,11 +376,9 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
                 </>
               )}
               {isAiBuilder && <p className="text-xl font-semibold">Hi {firstName}, shall I send you the workshop details?</p>}
-              <div className="border-t border-[#D9D3C5] pt-3 text-sm text-[#4A5268] break-words">
-                <strong className="text-[#141A29]">Last time:</strong> {lastNote || 'No calls yet.'}
-              </div>
             </div>
-            <div className="text-[#1F1F1D]">
+            <div className="text-[#1F1F1D] space-y-3">
+              <LeadRemarks key={currentLead.id} lead={currentLead} />
               {/* AI BUILDER OPTIONS (Shown only for Builder leads; AI-PM uses 10-Day Lead Journey above) */}
               {isAiBuilder && (
                 <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white text-xs space-y-2.5">
@@ -531,18 +537,18 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
               </>
             ) : (
               <>
-                <div className="text-base font-extrabold">What happened?</div>
+                <div className="text-base font-extrabold">What happened? <span className="text-xs font-medium text-[#6B6B66]">Pick all that apply</span></div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {CALL_OUTCOMES.map((o, i) => (
                     <button
                       key={o.value}
                       type="button"
-                      aria-pressed={outcome === o.value}
+                      aria-pressed={outcomes.includes(o.value)}
                       // A mouse click must not take focus, or Enter would press this again instead of saving
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => setOutcome(o.value)}
+                      onClick={() => setOutcomes((prev) => toggleOutcome(prev, o.value))}
                       className={`min-h-11 flex items-center gap-2 px-2 py-1 rounded-lg border-2 text-left text-xs font-semibold ${
-                        outcome === o.value ? 'border-[#B77400] bg-[#FFF3DC]' : 'border-[#E6E6E3] hover:border-[#B77400]'
+                        outcomes.includes(o.value) ? 'border-[#B77400] bg-[#FFF3DC]' : 'border-[#E6E6E3] hover:border-[#B77400]'
                       }`}
                     >
                       <span className="w-5 h-5 shrink-0 rounded bg-[#171E2F] text-white flex items-center justify-center">{i + 1}</span>
@@ -550,7 +556,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
                     </button>
                   ))}
                 </div>
-                <CallLogForm key={currentLead.id} lead={currentLead} outcome={outcome} onClose={() => setOutcome('')} onSaved={handleSaved} />
+                <CallLogForm key={currentLead.id} lead={currentLead} outcome={outcome} also={outcomes.filter((o) => o !== outcome)} onClose={() => setOutcomes([])} onSaved={handleSaved} />
               </>
             )}
             <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B66]">

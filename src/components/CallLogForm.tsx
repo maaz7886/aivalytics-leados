@@ -6,6 +6,7 @@ import { Button } from './ui/Button';
 import { getJourneyStatus, getLimitState, type JourneyNextStepType } from '../utils/leadJourney';
 import { getAiPmFallbackToBuilderWhatsApp } from '../utils/offeringTemplates';
 import {
+  CALL_OUTCOMES,
   isConnectedOutcome,
   isExitOutcome,
   isMissedOutcome,
@@ -39,14 +40,18 @@ function presetTime(preset: { hours?: number; days?: number; at?: number }): str
 interface CallLogFormProps {
   lead: Lead;
   outcome: CallOutcomeValue | '';
+  /** Further outcomes of the same call */
+  also?: CallOutcomeValue[];
   onClose: () => void;
   onSaved: (outcome: CallOutcomeValue) => void;
 }
 
-export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose, onSaved }) => {
+export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = [], onClose, onSaved }) => {
   const { logCall, logJourneyWhatsapp, currentUser } = useApp();
   const [notes, setNotes] = useState('');
   const [followUpAt, setFollowUpAt] = useState('');
+  // Empty means "just now"
+  const [calledAt, setCalledAt] = useState('');
   const [stepType, setStepType] = useState<JourneyNextStepType>('Call');
   const [pitched, setPitched] = useState(false);
   const [error, setError] = useState('');
@@ -77,7 +82,8 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose
     }
     if (!exits && !followUpAt) return setError('Pick the next follow-up date and time.');
 
-    const now = new Date().toISOString();
+    if (calledAt && new Date(calledAt).getTime() > Date.now()) return setError('The call date cannot be in the future.');
+    const now = (calledAt ? new Date(calledAt) : new Date()).toISOString();
     const due = followUpAt.replace('T', ' ');
     const nextStep = stepType === 'Call' ? 'Follow-up call' : stepType;
     const updates: Partial<Lead> = { crmStage: plan.stage as Stage };
@@ -97,17 +103,19 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose
       if (plan.followUpNumber) updates.journeyFollowupCount = plan.followUpNumber;
     }
 
+    const alsoLabels = CALL_OUTCOMES.filter((o) => also.includes(o.value)).map((o) => o.label);
     logCall(
       lead.id,
       outcome,
-      notes,
+      alsoLabels.length ? `[Also: ${alsoLabels.join(', ')}] ${notes}`.trim() : notes,
       exits ? undefined : { action: stepType, dueDateTime: due, notes: nextStep },
       undefined,
       updates,
       {
         eventType: exits ? 'journey_exited' : outcome === 'Qualified' ? 'bant_captured' : 'journey_status_changed',
         details: { outcome, toStage: plan.stage, ...(exits ? { reason: updates.exitReason } : { nextStepAt: due }) }
-      }
+      },
+      now
     );
     onSaved(outcome);
   };
@@ -139,6 +147,16 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, onClose
           Wants AI but not PM? Send the AI Builder WhatsApp →
         </a>
       )}
+
+      <label className="block space-y-1">
+        <span className="text-[11px] font-semibold text-[#1F1F1D]">Call date and time (leave empty for now)</span>
+        <input
+          type="datetime-local"
+          value={calledAt}
+          onChange={(e) => setCalledAt(e.target.value)}
+          className="w-full h-8 px-2 bg-white border border-[#E6E6E3] rounded text-[11px]"
+        />
+      </label>
 
       <label className="block space-y-1">
         <span className="text-[11px] font-semibold text-[#1F1F1D]">Call notes</span>

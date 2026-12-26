@@ -32,6 +32,26 @@ export const isConnectedOutcome = (outcome: string) => Boolean(outcome) && !NOT_
 export const isExitOutcome = (outcome: string) =>
   outcome === 'Unqualified' || outcome === 'Not Interested' || outcome === 'Invalid number';
 
+// Strongest first: the one that decides where the lead goes when several are picked
+const PRIORITY: CallOutcomeValue[] = [
+  'Qualified',
+  'Interested',
+  'Details Sent on WhatsApp',
+  'Need More Information',
+  'Follow-Up Required'
+];
+
+/** A connected call can have several outcomes. A missed or closing outcome always stands alone. */
+export function toggleOutcome(selected: CallOutcomeValue[], value: CallOutcomeValue): CallOutcomeValue[] {
+  if (selected.includes(value)) return selected.filter((o) => o !== value);
+  if (!PRIORITY.includes(value)) return [value];
+  return [...selected.filter((o) => PRIORITY.includes(o)), value];
+}
+
+export function primaryOutcome(selected: CallOutcomeValue[]): CallOutcomeValue | '' {
+  return PRIORITY.find((o) => selected.includes(o)) ?? selected[0] ?? '';
+}
+
 /**
  * The stage a call leaves the lead in. `status` is the journey status before the call.
  * A call never moves a lead back to an earlier stage, or reopens one that has exited.
