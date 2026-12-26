@@ -29,3 +29,14 @@ test('only connected calls are counted', () => {
   ];
   assert.deepEqual(connectionSummary(history), { count: 2, lastAt: '2026-12-19T10:00:00Z' });
 });
+
+test('a connected call can carry several outcomes, a closing one stands alone', async () => {
+  const { toggleOutcome, primaryOutcome } = await import('../src/utils/callOutcome.ts');
+  let picked = toggleOutcome([], 'Details Sent on WhatsApp');
+  picked = toggleOutcome(picked, 'Interested');
+  assert.deepEqual(picked, ['Details Sent on WhatsApp', 'Interested']);
+  assert.equal(primaryOutcome(picked), 'Interested');
+  assert.deepEqual(toggleOutcome(picked, 'Interested'), ['Details Sent on WhatsApp']);
+  assert.deepEqual(toggleOutcome(picked, 'Not Interested'), ['Not Interested']);
+  assert.deepEqual(toggleOutcome(['Not Interested'], 'Qualified'), ['Qualified']);
+});

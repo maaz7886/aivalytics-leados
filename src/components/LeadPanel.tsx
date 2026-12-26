@@ -9,6 +9,7 @@ import { Avatar } from './ui/Avatar';
 import { Button } from './ui/Button';
 import { OfferCardModal } from './OfferCardModal';
 import { SentChecklist } from './SentChecklist';
+import { LeadRemarks } from './LeadRemarks';
 import { LeadJourneySection } from './LeadJourneySection';
 import { LeadWhatsAppSection } from './LeadWhatsAppSection';
 import {
@@ -107,10 +108,8 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
   const [fieldPhone, setFieldPhone] = useState('');
   const [fieldEmail, setFieldEmail] = useState('');
 
-  // Notes & Remarks state
+  // Notes state
   const [newNoteText, setNewNoteText] = useState('');
-  const [remarksText, setRemarksText] = useState('');
-  const [remarksSaved, setRemarksSaved] = useState(false);
 
   // Step 2C: Qualification State
   const [qualAnswers, setQualAnswers] = useState<Record<string, any>>({});
@@ -122,7 +121,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
       setFieldPhone(lead.phone || '');
       setFieldEmail(lead.email || '');
       setQualAnswers(lead.customFields || {});
-      setRemarksText(lead.comments || '');
     }
   }, [lead]);
 
@@ -367,6 +365,8 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
         )}
         {offerCardFor === lead.id && <OfferCardModal lead={lead} onClose={() => setOfferCardFor(null)} />}
 
+        <LeadRemarks key={`remarks-${lead.id}`} lead={lead} />
+
         <SentChecklist key={lead.id} leadId={lead.id} />
 
         {/* 4. DETAILS (mobile number, email, created date and contact counts) */}
@@ -449,60 +449,6 @@ export const LeadPanel: React.FC<LeadPanelProps> = ({
 
         {/* 3. LEAD JOURNEY (Single Source of Truth: 10-Day Funnel Progress, Limits, Call Logging & Next Step) */}
         <LeadJourneySection lead={lead} />
-
-        {/* 3b. REMARKS / COMMENTS */}
-        <div className="border border-[#E6E6E3] rounded-[8px] p-3.5 bg-white space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <label className="text-[11px] font-semibold text-[#6B6B66] uppercase tracking-wider">
-              Remarks / Comments
-            </label>
-            {remarksSaved && (
-              <span className="text-[11px] font-medium text-[#17673A]">Saved ✓</span>
-            )}
-          </div>
-          <textarea
-            rows={2}
-            value={remarksText}
-            onChange={(e) => setRemarksText(e.target.value)}
-            placeholder="Add conversation notes or remarks about this customer..."
-            className="w-full p-2 bg-[#FAFAF9] border border-[#E6E6E3] rounded-[6px] text-xs text-[#1F1F1D] placeholder-[#9CA3AF] resize-none outline-none focus:bg-white focus:border-[#3B4BDB]"
-          />
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              'Customer is very much interested.',
-              'Requested to call back tomorrow.',
-              'Asked for more details on WhatsApp.',
-              'Call was not answered.',
-              'Interested, but needs some time to decide.'
-            ].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() =>
-                  setRemarksText((prev) => (prev.trim() ? `${prev.trim()}\n${preset}` : preset))
-                }
-                className="px-2 py-0.5 rounded-[4px] bg-[#F7F7F5] hover:bg-[#EEF0FD] hover:text-[#3B4BDB] border border-[#E6E6E3] text-[11px] text-[#6B6B66] transition-colors cursor-pointer"
-              >
-                + {preset}
-              </button>
-            ))}
-          </div>
-          <div className="flex justify-end">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                updateLead(lead.id, { comments: remarksText.trim() });
-                setRemarksSaved(true);
-                setTimeout(() => setRemarksSaved(false), 2000);
-              }}
-              className="h-7 text-xs"
-            >
-              Save Remarks
-            </Button>
-          </div>
-        </div>
 
         {/* AI BUILDER PLAYBOOK (Shown only for AI Builder track so AI-PM uses 10-Day Journey exclusively) */}
         {isAiBuilder && (

@@ -31,7 +31,7 @@ interface ProgramCrmKanbanProps {
 }
 
 export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
-  const { leads, updateLeadStage, addCallNote, programs, deleteLead, deleteBulkLeads, logCall } = useApp();
+  const { leads, updateLeadStage, programs, deleteLead, deleteBulkLeads, logCall } = useApp();
 
   // Full Lead Detail Modal State (User Requirement)
   const [selectedLeadForModal, setSelectedLeadForModal] = useState<Lead | null>(null);
@@ -53,7 +53,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
   const [callNotesInput, setCallNotesInput] = useState<string>('');
   const [selectedCallOutcome, setSelectedCallOutcome] = useState<Stage>('Interested');
   const [lastContactedDate, setLastContactedDate] = useState<string>(new Date().toISOString().substring(0, 10));
-  const [nextFollowUpDate, setNextFollowUpDate] = useState<string>(new Date(Date.now() + 86400000 * 2).toISOString().substring(0, 10));
+  const [nextFollowUpDate, setNextFollowUpDate] = useState<string>(`${new Date(Date.now() + 86400000 * 2).toISOString().substring(0, 10)}T11:00`);
 
   // In-Modal AI Copilot State
   const [isGeneratingPitch, setIsGeneratingPitch] = useState<boolean>(false);
@@ -158,20 +158,26 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
     setCallNotesInput('');
     setSelectedCallOutcome(lead.crmStage === 'New Lead' ? 'Interested' : lead.crmStage);
     setLastContactedDate(todayStr);
-    setNextFollowUpDate(new Date(Date.now() + 86400000 * 2).toISOString().substring(0, 10));
+    setNextFollowUpDate(`${new Date(Date.now() + 86400000 * 2).toISOString().substring(0, 10)}T11:00`);
     setAiScriptOutput(null);
   };
 
   const handleSaveCallOutcome = () => {
     if (!activeCallLead) return;
-    const noteText = callNotesInput.trim()
-      ? `[Call Date: ${lastContactedDate}] [Next Follow-Up: ${nextFollowUpDate}] ${callNotesInput}`
-      : `Call logged with outcome: ${selectedCallOutcome}`;
-    if (callNotesInput.trim()) {
-      addCallNote(activeCallLead.id, noteText);
-    }
+    // Today's call keeps the current time; an earlier date is taken as midday
+    const calledAt = lastContactedDate === todayStr ? undefined : new Date(`${lastContactedDate}T12:00`).toISOString();
+    const closed = ['Lost', 'Unqualified', 'Not Interested', 'Nurture', 'Converted'].includes(selectedCallOutcome);
     updateLeadStage(activeCallLead.id, selectedCallOutcome);
-    logCall(activeCallLead.id, selectedCallOutcome, noteText);
+    logCall(
+      activeCallLead.id,
+      selectedCallOutcome,
+      callNotesInput.trim(),
+      closed || !nextFollowUpDate ? undefined : { action: 'Call', dueDateTime: nextFollowUpDate.replace('T', ' ') },
+      undefined,
+      undefined,
+      undefined,
+      calledAt
+    );
     setActiveCallLead(null);
   };
 
@@ -843,7 +849,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
 
               {/* Last Contacted Date */}
               <div className="grid grid-cols-3 items-center gap-4">
-                <label className="font-bold text-gray-800 dark:text-gray-200">Last Contacted Date</label>
+                <label className="font-bold text-gray-800 dark:text-gray-200">Call Date</label>
                 <input
                   type="date"
                   value={lastContactedDate}
@@ -854,17 +860,17 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
 
               {/* Next Follow-Up Date & Feature 2 Calendar Export */}
               <div className="grid grid-cols-3 items-center gap-4">
-                <label className="font-bold text-gray-800 dark:text-gray-200">Next Follow-Up Date</label>
+                <label className="font-bold text-gray-800 dark:text-gray-200">Next Follow-Up</label>
                 <div className="col-span-2 flex items-center gap-2">
                   <input
-                    type="date"
+                    type="datetime-local"
                     value={nextFollowUpDate}
                     onChange={(e) => setNextFollowUpDate(e.target.value)}
                     className="flex-1 p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-bold"
                   />
                   <button
                     type="button"
-                    onClick={() => handleExportIcsCalendar(activeCallLead, nextFollowUpDate)}
+                    onClick={() => handleExportIcsCalendar(activeCallLead, nextFollowUpDate.slice(0, 10))}
                     className="px-3 py-2.5 bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 font-bold text-gray-700 dark:text-gray-200 rounded-lg text-xs hover:bg-gray-200 dark:hover:bg-gray-700 cursor-pointer flex items-center gap-1"
                     title="Download Google / Outlook Calendar .ics file"
                   >

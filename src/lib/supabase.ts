@@ -421,6 +421,27 @@ export async function updateLeadInSupabase(lead: Lead): Promise<boolean> {
   }
 }
 
+// 2c-ii. Save what a salesperson wrote, and confirm a row really took it.
+// An update that matches no row (expired sign-in, row rules) returns no error.
+export async function saveLeadNotesToSupabase(
+  id: string,
+  fields: { comments: string } | { call_notes_history: unknown[] }
+): Promise<boolean> {
+  if (!isSupabaseConfigured) return true;
+  try {
+    const { data, error } = await supabase
+      .from('leads')
+      .update({ ...fields, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select('id');
+    if (error) console.warn('Supabase Notes Save Error:', error);
+    return !error && Boolean(data?.length);
+  } catch (err) {
+    console.error('Supabase Exception on Notes Save:', err);
+    return false;
+  }
+}
+
 // 2d. Bulk Update Existing Leads in Batches (without triggering INSERT RLS)
 export async function updateBulkLeadsInSupabase(leads: Lead[]): Promise<boolean> {
   if (!isSupabaseConfigured || !leads || leads.length === 0) return true;
@@ -757,6 +778,7 @@ export async function insertCallRecordToDb(call: {
   providerCallId?: string;
   durationSeconds?: number;
   recordingUrl?: string;
+  calledAt?: string;
 }): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
   try {
@@ -773,7 +795,7 @@ export async function insertCallRecordToDb(call: {
       provider_call_id: call.providerCallId || null,
       duration_seconds: call.durationSeconds || null,
       recording_url: call.recordingUrl || null,
-      created_at: new Date().toISOString()
+      created_at: call.calledAt || new Date().toISOString()
     };
     const { error } = await supabase.from('calls').insert(payload);
     if (error) console.warn('Supabase Calls Insert Error:', error);

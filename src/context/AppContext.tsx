@@ -41,6 +41,7 @@ import {
   insertBulkLeadsToSupabase,
   insertLeadToSupabase,
   updateLeadInSupabase,
+  saveLeadNotesToSupabase,
   updateBulkLeadsInSupabase,
   updateLeadStageInSupabase,
   deleteLeadsWithResultFromSupabase,
@@ -1261,7 +1262,8 @@ interface AppContextType {
     journeyEvent?: {
       eventType: 'journey_status_changed' | 'whatsapp_logged' | 'bant_captured' | 'discount_offered' | 'journey_exited';
       details: Record<string, any>;
-    }
+    },
+    calledAt?: string
   ) => void;
   logTimelineEvent: (leadId: string, eventType: string, title: string, description: string, details?: any) => Promise<void>;
   fetchLeadTimeline: (leadId: string) => Promise<TimelineEvent[]>;
@@ -1276,6 +1278,7 @@ interface AppContextType {
   triggerManualSync: () => Promise<{ success: boolean; message: string; rowsProcessed?: number }>;
   addLead: (lead: Lead) => void;
   updateLead: (id: string, updates: Partial<Lead>) => void;
+  saveLeadRemarks: (id: string, comments: string) => Promise<boolean>;
   bulkAddLeads: (leads: Lead[]) => void;
   updateLeadStage: (id: string, stage: Stage) => void;
   deleteLead: (id: string) => Promise<{ success: boolean; deletedCount: number; error?: string }>;
@@ -2010,6 +2013,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  const warnNoteNotSaved = () =>
+    window.alert('Your note was NOT saved to the database. Copy it, refresh the page and sign in again.');
+
+  const saveCallNotes = async (leadId: string, history: unknown[]) => {
+    if (!(await saveLeadNotesToSupabase(leadId, { call_notes_history: history }))) warnNoteNotSaved();
+  };
+
+  // Writes only the remarks, so it cannot overwrite anything else on the lead
+  const saveLeadRemarks = async (id: string, comments: string) => {
+    setMasterLeads((prev) => prev.map((l) => (l.id === id ? { ...l, comments } : l)));
+    const ok = await saveLeadNotesToSupabase(id, { comments });
+    if (!ok) warnNoteNotSaved();
+    return ok;
+  };
+
   const updateLeadStage = (id: string, stage: Stage) => {
     const existing = masterLeads.find((l) => l.id === id);
     const prevStage = existing?.crmStage || 'New Lead';
@@ -2128,6 +2146,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             intentScore: newNote.aiAnalysis.purchaseIntent
           };
           updateLeadInSupabase(updatedLead);
+          saveCallNotes(leadId, updatedHistory);
           return updatedLead;
         }
         return l;
@@ -2346,11 +2365,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     journeyEvent?: {
       eventType: 'journey_status_changed' | 'whatsapp_logged' | 'bant_captured' | 'discount_offered' | 'journey_exited';
       details: Record<string, any>;
-    }
+    },
+    calledAt?: string
   ) => {
     const targetLead = masterLeads.find((l) => l.id === leadId);
     const callerName = currentUser?.name || 'Yameen';
-    const now = new Date().toISOString();
+    // The salesperson may write up a call made earlier
+    const now = calledAt || new Date().toISOString();
 
     let firstCallAt = targetLead?.firstCallAt;
     let timeToFirstCallSeconds = targetLead?.timeToFirstCallSeconds;
@@ -2396,6 +2417,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordingUrl: telephony?.recordingUrl,
       provider: telephony?.provider || 'manual',
       providerCallId: telephony?.providerCallId,
+      calledAt: now,
       nextAction: nextActionData?.action,
       nextActionDue: nextActionData?.dueDateTime
     });
@@ -2466,7 +2488,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...l,
             numberOfCalls: (l.numberOfCalls || 0) + 1,
             journeyContactAttempts: nextContactAttempts,
-            lastContacted: now,
+            // A back-dated call must not move "last contacted" backwards
+            lastContacted: new Date(l.lastContacted || '').getTime() > new Date(now).getTime() ? l.lastContacted : now,
             firstCallAt: firstCallAt || l.firstCallAt,
             timeToFirstCallSeconds: timeToFirstCallSeconds ?? l.timeToFirstCallSeconds,
             callNotesHistory: updatedHistory,
@@ -2501,6 +2524,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : {})
           };
           updateLeadInSupabase(updated);
+          saveCallNotes(leadId, updatedHistory);
           return updated;
         }
         return l;
@@ -3365,6 +3389,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         triggerManualSync,
         addLead,
         updateLead,
+        saveLeadRemarks,
         bulkAddLeads,
         updateLeadStage,
         deleteLead,
