@@ -21,6 +21,7 @@ import {
   getSpeedToLead,
   getRealNextStep
 } from '../utils/leadJourney';
+import { isConnectedOutcome } from '../utils/callOutcome';
 import {
   Phone,
   PhoneCall,
@@ -100,11 +101,7 @@ export default function SalespersonWorkspace() {
   const [quickLogOutcome, setQuickLogOutcome] = useState<string>('Connected');
   const [quickLogNotes, setQuickLogNotes] = useState('');
   const [nextTaskType, setNextTaskType] = useState<'Call' | 'WhatsApp' | 'Session' | 'Payment Follow-Up' | 'Review'>('Call');
-  const [nextTaskDate, setNextTaskDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().substring(0, 10);
-  });
+  const [nextTaskDate, setNextTaskDate] = useState('');
   const [nextTaskTime, setNextTaskTime] = useState('11:00');
   const [nextTaskInstructions, setNextTaskInstructions] = useState('');
   const [quickLogErrorMessage, setQuickLogErrorMessage] = useState<string | null>(null);
@@ -271,9 +268,7 @@ export default function SalespersonWorkspace() {
     setQuickLogOutcome('Connected');
     setQuickLogNotes('');
     setQuickLogErrorMessage(null);
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    setNextTaskDate(d.toISOString().substring(0, 10));
+    setNextTaskDate('');
     setNextTaskTime('11:00');
     setNextTaskInstructions('');
   };
@@ -284,12 +279,10 @@ export default function SalespersonWorkspace() {
 
     const terminal = isTerminalOutcome(quickLogOutcome);
 
-    if (!terminal && !nextTaskDate) {
-      setQuickLogErrorMessage('Mandatory: Please select a scheduled Next Action date.');
-      return;
-    }
-
-    const dueDateTime = terminal ? '' : `${nextTaskDate} ${nextTaskTime || '11:00'}`;
+    const dueDateTime =
+      !terminal && isConnectedOutcome(quickLogOutcome) && nextTaskDate
+        ? `${nextTaskDate} ${nextTaskTime || '11:00'}`
+        : '';
 
     if (terminal) {
       logCall(
@@ -318,15 +311,17 @@ export default function SalespersonWorkspace() {
         'Call',
         quickLogOutcome as ActivityOutcome,
         quickLogNotes || `Outreach logged by ${rep.name}`,
-        {
-          taskType: nextTaskType,
-          dueDateTime,
-          notes: nextTaskInstructions || `${nextTaskType} scheduled by ${rep.name}`
-        }
+        dueDateTime
+          ? {
+              taskType: nextTaskType,
+              dueDateTime,
+              notes: nextTaskInstructions || `${nextTaskType} scheduled by ${rep.name}`
+            }
+          : undefined
       );
     }
 
-    showToast(`Activity and Next Task logged for ${quickLogModalLead.fullName}`);
+    showToast(`Activity logged for ${quickLogModalLead.fullName}`);
     setQuickLogModalLead(null);
   };
 
@@ -1289,15 +1284,19 @@ export default function SalespersonWorkspace() {
                 />
               </div>
 
-              {!isTerminalOutcome(quickLogOutcome) ? (
+              {isTerminalOutcome(quickLogOutcome) ? (
+                <div className="p-3 bg-[#F7F7F5] border border-[#E6E6E3] rounded-md text-[12px] text-[#6B6B66]">
+                  Lead marked terminal ({quickLogOutcome}). No follow-up task needed.
+                </div>
+              ) : isConnectedOutcome(quickLogOutcome) && (
                 <div className="p-3 rounded-md border border-[#E6E6E3] bg-[#F7F7F5] space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-[12px] text-[#1F1F1D] flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-[#3B4BDB]" />
-                      <span>Mandatory Next Task</span>
+                      <span>Next Task</span>
                     </span>
                     <span className="text-[10px] font-medium text-[#3B4BDB] bg-[#EEF0FD] px-2 py-0.5 rounded-full border border-[#C5CDFA]">
-                      Required
+                      Optional
                     </span>
                   </div>
 
@@ -1329,7 +1328,6 @@ export default function SalespersonWorkspace() {
                           value={nextTaskDate}
                           onChange={(e) => setNextTaskDate(e.target.value)}
                           className="w-2/3 px-2 py-1 bg-white border border-[#E6E6E3] rounded-md text-[12px]"
-                          required
                         />
                         <input
                           type="time"
@@ -1353,10 +1351,6 @@ export default function SalespersonWorkspace() {
                       className="w-full px-2 py-1 bg-white border border-[#E6E6E3] rounded-md text-[12px]"
                     />
                   </div>
-                </div>
-              ) : (
-                <div className="p-3 bg-[#F7F7F5] border border-[#E6E6E3] rounded-md text-[12px] text-[#6B6B66]">
-                  Lead marked terminal ({quickLogOutcome}). No mandatory follow-up task required.
                 </div>
               )}
             </div>
