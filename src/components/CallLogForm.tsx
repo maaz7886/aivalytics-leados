@@ -3,7 +3,8 @@ import React, { useState } from 'react';
 import type { Lead, Stage } from '../types';
 import { useApp } from '../context/AppContext';
 import { Button } from './ui/Button';
-import { getJourneyStatus, getLimitState, type JourneyNextStepType } from '../utils/leadJourney';
+import { getJourneyStatus, getLimitState, isJourneyExited, type JourneyNextStepType } from '../utils/leadJourney';
+import { byFollowUpTime, dayKey, followUpAt as followUpOf, timeLabel } from '../utils/followUps';
 import { getAiPmFallbackToBuilderWhatsApp } from '../utils/offeringTemplates';
 import {
   CALL_OUTCOMES,
@@ -28,6 +29,14 @@ const PRESETS = [
   { label: 'In 2 days', days: 2, at: 11 }
 ];
 
+const QUICK_NOTES = [
+  'Call back in the evening.',
+  'Asked for the brochure.',
+  'Will discuss with family.',
+  'Asked about EMI.',
+  'Wants the weekend batch.'
+];
+
 function presetTime(preset: { hours?: number; days?: number; at?: number }): string {
   const d = new Date();
   if (preset.hours) d.setHours(d.getHours() + preset.hours);
@@ -47,7 +56,7 @@ interface CallLogFormProps {
 }
 
 export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = [], onClose, onSaved }) => {
-  const { logCall, logJourneyWhatsapp, currentUser } = useApp();
+  const { logCall, logJourneyWhatsapp, currentUser, allLeads } = useApp();
   const [notes, setNotes] = useState('');
   const [followUpAt, setFollowUpAt] = useState('');
   // Empty means "just now"
@@ -61,6 +70,14 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
     bantAuthority: lead.bantAuthority || '',
     bantTimeline: lead.bantTimeline || ''
   });
+
+  // What is already booked on the chosen day, so two calls are not promised for the same time
+  const booked = followUpAt
+    ? (allLeads || [])
+        .filter((l) => l.id !== lead.id && l.assignedSalesperson === lead.assignedSalesperson && !isJourneyExited(l))
+        .filter((l) => dayKey(followUpOf(l)) === followUpAt.slice(0, 10))
+        .sort(byFollowUpTime)
+    : [];
 
   const status = getJourneyStatus(lead).status;
   const limits = getLimitState(lead);
@@ -169,6 +186,20 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
         />
       </label>
 
+      <div className="flex flex-wrap gap-1">
+        {QUICK_NOTES.map((text) => (
+          <button
+            key={text}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setNotes((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))}
+            className="px-2 py-0.5 rounded bg-white border border-[#E6E6E3] text-[10px] text-[#6B6B66] hover:border-[#3B4BDB] hover:text-[#3B4BDB] cursor-pointer"
+          >
+            + {text}
+          </button>
+        ))}
+      </div>
+
       {connected && (
         <>
           {status !== 'Pitched' && status !== 'Follow-up' && (
@@ -214,6 +245,11 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
               </button>
             ))}
           </div>
+          {booked.length > 0 && (
+            <div className="text-[10px] text-[#8A4B00]">
+              Already booked that day: {booked.map((l) => `${timeLabel(followUpOf(l))} ${l.fullName}`).join(', ')}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-1.5">
             <input
               type="datetime-local"

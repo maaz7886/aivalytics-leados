@@ -24,6 +24,7 @@ const AiFellowshipProgram = React.lazy(() => import("./pages/programs/AiFellowsh
 const ImportCenter = React.lazy(() => import("./pages/ImportCenter"));
 const ImportHistory = React.lazy(() => import("./pages/ImportHistory"));
 const Nurture = React.lazy(() => import("./pages/Nurture"));
+const FollowUpCalendar = React.lazy(() => import("./pages/FollowUpCalendar"));
 const WhatsAppInbox = React.lazy(() => import("./pages/WhatsAppInbox"));
 const Settings = React.lazy(() => import("./pages/Settings"));
 const SignIn = React.lazy(() => import("./pages/auth/SignIn"));
@@ -66,6 +67,7 @@ function App() {
               <Route path="/programs/ai-pm" element={<AiPmProgram />} />
               <Route path="/programs/ai-gtm" element={<AiGtmProgram />} />
               <Route path="/programs/ai-fellowship" element={<AiFellowshipProgram />} />
+              <Route path="/calendar" element={<FollowUpCalendar />} />
               <Route path="/nurture" element={<Nurture />} />
               <Route path="/whatsapp" element={<WhatsAppInbox />} />
               <Route path="/tasks" element={<Navigate to="/today" replace />} />

@@ -65,6 +65,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   const outcome = primaryOutcome(outcomes);
   const [savedOutcome, setSavedOutcome] = useState<CallOutcomeValue | null>(null);
   const [toast, setToast] = useState('');
+  const [messagesFor, setMessagesFor] = useState<CallOutcomeValue | null>(null);
   const [callStartedAt, setCallStartedAt] = useState<number | null>(null);
   const [seconds, setSeconds] = useState(0);
   const logRef = useRef<HTMLDivElement>(null);
@@ -81,11 +82,17 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
     setCallStartedAt(null);
     setSeconds(0);
     setToast(message);
+    setMessagesFor(null);
     setQualSaved(false);
     const next = allLeads.find((l) => l.id === fixedQueue[index]?.id) || fixedQueue[index];
     setQualAnswers(next?.customFields || {});
   };
   const handleNextLead = () => goTo(currentIndex + 1);
+  const openMessages = () => {
+    const saved = messagesFor;
+    goTo(currentIndex - 1);
+    setSavedOutcome(saved);
+  };
 
   useEffect(() => {
     setQualAnswers(fixedQueue[0]?.customFields || {});
@@ -154,6 +161,11 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
         <h2 className="text-4xl font-extrabold">Queue cleared</h2>
         {toast && <div role="status" className="text-sm text-[#5BD6A0] font-bold">{toast}</div>}
         {stats}
+        {messagesFor && (
+          <button type="button" onClick={openMessages} className="text-sm underline">
+            Send the messages to the last lead
+          </button>
+        )}
         {currentIndex > 0 && (
           <button type="button" onClick={() => goTo(currentIndex - 1)} className="text-sm underline">
             Go back to the last lead
@@ -181,10 +193,11 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   const handleSaved = (saved: CallOutcomeValue) => {
     setCallStartedAt(null);
     setOutcomes([]);
-    // A connected call has messages to send, so the caller moves on when ready.
-    if (isConnectedOutcome(saved) && !isExitOutcome(saved)) setSavedOutcome(saved);
-    else goTo(currentIndex + 1, `${firstName} saved.`);
+    goTo(currentIndex + 1, `${firstName} saved.`);
+    // A connected call has messages to send, so offer the way back to them
+    if (isConnectedOutcome(saved) && !isExitOutcome(saved)) setMessagesFor(saved);
   };
+
 
   // Save Qualification custom fields & scoring cleanly without duplicating call logging
   const handleSaveQualificationAnswers = () => {
@@ -297,6 +310,9 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
         {toast && (
           <div role="status" className="self-center flex items-center gap-3 px-5 py-2 rounded-full bg-[#5BD6A0] text-[#0E1320] text-sm font-extrabold">
             {toast}
+            {messagesFor && (
+              <button type="button" onClick={openMessages} className="underline">Send the messages</button>
+            )}
             <button type="button" onClick={() => goTo(currentIndex - 1)} className="underline">Go back</button>
           </div>
         )}
@@ -560,7 +576,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
               </>
             )}
             <div className="flex items-center gap-1.5 text-[11px] text-[#6B6B66]">
-              <Sparkles className="w-3 h-3" /> Saving brings up the next person.
+              <Sparkles className="w-3 h-3" /> Saving opens the next lead straight away.
             </div>
           </section>
         </main>

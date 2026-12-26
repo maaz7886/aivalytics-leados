@@ -6,6 +6,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { formatPhoneNumber, formatRelativeDue } from '../../utils/tableFormatters';
+import { byFollowUpTime, dayKey, followUpAt, timeLabel } from '../../utils/followUps';
 
 interface CalendarViewProps {
   leads: Lead[];
@@ -41,7 +42,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
     setCurrentDate(new Date());
   };
 
-  // Compute month days grid
+  // Compute the days shown: a whole month, or the week around the current date
   const monthDays = useMemo(() => {
     const year = currentDate.getFullYear();
     const month = currentDate.getMonth();
@@ -61,7 +62,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
       days.push({
         date: d,
         isCurrentMonth: false,
-        dateStr: d.toISOString().substring(0, 10)
+        dateStr: dayKey(d)
       });
     }
 
@@ -71,7 +72,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
       days.push({
         date: d,
         isCurrentMonth: true,
-        dateStr: d.toISOString().substring(0, 10)
+        dateStr: dayKey(d)
       });
     }
 
@@ -82,20 +83,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
       days.push({
         date: d,
         isCurrentMonth: false,
-        dateStr: d.toISOString().substring(0, 10)
+        dateStr: dayKey(d)
+      });
+    }
+
+    if (viewMode === 'week') {
+      return Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(year, month, currentDate.getDate() - currentDate.getDay() + i);
+        return { date: d, isCurrentMonth: true, dateStr: dayKey(d) };
       });
     }
 
     return days;
-  }, [currentDate]);
+  }, [currentDate, viewMode]);
 
   // Group leads by date of next action or follow-up
   const leadsByDate = useMemo(() => {
     const map: Record<string, Lead[]> = {};
-    leads.forEach((l) => {
-      const due = l.nextTask?.dueDateTime || l.nextFollowUp || '';
-      if (!due) return;
-      const dateKey = due.substring(0, 10);
+    [...leads].sort(byFollowUpTime).forEach((l) => {
+      const dateKey = dayKey(followUpAt(l));
+      if (!dateKey) return;
       if (!map[dateKey]) map[dateKey] = [];
       map[dateKey].push(l);
     });
@@ -103,7 +110,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
   }, [leads]);
 
   const monthTitle = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
-  const todayStr = new Date().toISOString().substring(0, 10);
+  const todayStr = dayKey(new Date());
 
   return (
     <div className="w-full h-full flex flex-col bg-white overflow-hidden select-none text-[#1F1F1D]">
@@ -168,7 +175,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
       </div>
 
       {/* Days Grid */}
-      <div className="flex-1 grid grid-cols-7 grid-rows-5 overflow-y-auto divide-x divide-y divide-[#E6E6E3]">
+      <div className="flex-1 grid grid-cols-7 overflow-y-auto divide-x divide-y divide-[#E6E6E3]">
         {monthDays.map((cell) => {
           const isToday = cell.dateStr === todayStr;
           const dayLeads = leadsByDate[cell.dateStr] || [];
@@ -203,13 +210,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
               {/* Event Cards inside Day */}
               <div className="flex-1 overflow-y-auto space-y-1">
                 {dayLeads.map((lead) => {
-                  const dueInfo = formatRelativeDue(lead.nextTask?.dueDateTime || lead.nextFollowUp);
+                  const dueInfo = formatRelativeDue(followUpAt(lead));
 
                   return (
                     <div
                       key={lead.id}
                       onClick={() => onOpenLead(lead)}
-                      title={`${lead.fullName} (${formatPhoneNumber(lead.phone)}): ${lead.nextTask?.notes || lead.nextFollowUp}`}
+                      title={`${lead.fullName} (${formatPhoneNumber(lead.phone)}): ${lead.nextStep || lead.nextTask?.notes || followUpAt(lead)}`}
                       className="p-1 bg-[#EEF0FD] hover:bg-[#EEF0FD]/80 border border-[#3B4BDB]/20 rounded-[4px] cursor-pointer text-[11px] leading-tight space-y-0.5 truncate transition-colors"
                     >
                       <div className="flex items-center justify-between gap-1">
@@ -225,7 +232,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ leads, onOpenLead })
                           dueInfo.isOverdue ? 'text-[#B42318] font-bold' : 'text-[#6B6B66]'
                         }`}
                       >
-                        {dueInfo.text}
+                        {timeLabel(followUpAt(lead))}
                       </div>
                     </div>
                   );
