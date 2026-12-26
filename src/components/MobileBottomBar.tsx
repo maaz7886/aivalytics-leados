@@ -85,6 +85,13 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({ onOpenSearch }
             {/* Links inside drawer */}
             <div className="space-y-1 text-sm font-medium">
               <Link
+                to="/calendar"
+                onClick={() => setIsMoreOpen(false)}
+                className="flex items-center gap-3 px-3 py-2.5 rounded-[6px] hover:bg-[#F3F4F6] text-[#1F1F1D]"
+              >
+                <CalendarCheck className="w-4 h-4 text-[#3B4BDB]" /> Follow-up calendar
+              </Link>
+              <Link
                 to="/whatsapp"
                 onClick={() => setIsMoreOpen(false)}
                 className="flex items-center gap-3 px-3 py-2.5 rounded-[6px] hover:bg-[#F3F4F6] text-[#1F1F1D]"
