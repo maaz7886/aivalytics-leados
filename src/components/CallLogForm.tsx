@@ -97,11 +97,10 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
     if (connected && plan.followUpNumber && limits.followupsAtLimit && !isAdmin) {
       return setError('Max 3 follow-ups reached. Send the close-the-file message or move this lead to Nurture.');
     }
-    if (!exits && !followUpAt) return setError('Pick the next follow-up date and time.');
-
     if (calledAt && new Date(calledAt).getTime() > Date.now()) return setError('The call date cannot be in the future.');
     const now = (calledAt ? new Date(calledAt) : new Date()).toISOString();
-    const due = followUpAt.replace('T', ' ');
+    // A follow-up is something agreed with the person, so only a connected call books one
+    const due = connected ? followUpAt.replace('T', ' ') : '';
     const nextStep = stepType === 'Call' ? 'Follow-up call' : stepType;
     const updates: Partial<Lead> = { crmStage: plan.stage as Stage };
 
@@ -110,8 +109,17 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
         outcome === 'Invalid number' ? 'Invalid number' : outcome === 'Not Interested' ? 'Not interested' : 'Not a fit';
       Object.assign(updates, { exitReason: reason, exitNote: notes, exitedAt: now });
       if (outcome === 'Unqualified') updates.bantResult = 'Not fit';
-    } else {
+    } else if (due) {
       Object.assign(updates, { nextStep, nextStepType: stepType, nextStepAt: due });
+    } else if (connected && followUpOf(lead) && dayKey(followUpOf(lead)) <= dayKey(new Date())) {
+      // They were reached and no new date was agreed, so the one that was due is done
+      Object.assign(updates, {
+        nextStep: undefined,
+        nextStepType: undefined,
+        nextStepAt: undefined,
+        nextTask: undefined,
+        nextFollowUp: undefined
+      });
     }
     if (connected) {
       Object.assign(updates, bant, { connectedAt: lead.connectedAt || now });
@@ -125,12 +133,12 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
       lead.id,
       outcome,
       alsoLabels.length ? `[Also: ${alsoLabels.join(', ')}] ${notes}`.trim() : notes,
-      exits ? undefined : { action: stepType, dueDateTime: due, notes: nextStep },
+      due && !exits ? { action: stepType, dueDateTime: due, notes: nextStep } : undefined,
       undefined,
       updates,
       {
         eventType: exits ? 'journey_exited' : outcome === 'Qualified' ? 'bant_captured' : 'journey_status_changed',
-        details: { outcome, toStage: plan.stage, ...(exits ? { reason: updates.exitReason } : { nextStepAt: due }) }
+        details: { outcome, toStage: plan.stage, ...(exits ? { reason: updates.exitReason } : due ? { nextStepAt: due } : {}) }
       },
       now
     );
@@ -229,9 +237,9 @@ export const CallLogForm: React.FC<CallLogFormProps> = ({ lead, outcome, also = 
         </>
       )}
 
-      {!exits && (
+      {connected && (
         <div className="space-y-1.5">
-          <div className="text-[11px] font-semibold text-[#1F1F1D]">Next follow-up date and time</div>
+          <div className="text-[11px] font-semibold text-[#1F1F1D]">Next follow-up date and time (optional)</div>
           <div className="flex flex-wrap gap-1">
             {PRESETS.map((p) => (
               <button

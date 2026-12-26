@@ -6,6 +6,7 @@ import { evaluateLeadWithGrok } from '../lib/aiEngine';
 import LeadDetailModal from './LeadDetailModal';
 import { downloadIcsEvent } from '../utils/exportUtils';
 import { CORE_OFFERINGS } from '../utils/offeringTemplates';
+import { isConnectedOutcome } from '../utils/callOutcome';
 
 const REQUIRED_STAGES: { stage: Stage; label: string; badgeColor: string }[] = [
   { stage: 'New Lead', label: '1. New Lead', badgeColor: 'bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-200' },
@@ -53,7 +54,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
   const [callNotesInput, setCallNotesInput] = useState<string>('');
   const [selectedCallOutcome, setSelectedCallOutcome] = useState<Stage>('Interested');
   const [lastContactedDate, setLastContactedDate] = useState<string>(new Date().toISOString().substring(0, 10));
-  const [nextFollowUpDate, setNextFollowUpDate] = useState<string>(`${new Date(Date.now() + 86400000 * 2).toISOString().substring(0, 10)}T11:00`);
+  const [nextFollowUpDate, setNextFollowUpDate] = useState<string>('');
 
   // In-Modal AI Copilot State
   const [isGeneratingPitch, setIsGeneratingPitch] = useState<boolean>(false);
@@ -158,7 +159,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
     setCallNotesInput('');
     setSelectedCallOutcome(lead.crmStage === 'New Lead' ? 'Interested' : lead.crmStage);
     setLastContactedDate(todayStr);
-    setNextFollowUpDate(`${new Date(Date.now() + 86400000 * 2).toISOString().substring(0, 10)}T11:00`);
+    setNextFollowUpDate('');
     setAiScriptOutput(null);
   };
 
@@ -172,7 +173,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
       activeCallLead.id,
       selectedCallOutcome,
       callNotesInput.trim(),
-      closed || !nextFollowUpDate ? undefined : { action: 'Call', dueDateTime: nextFollowUpDate.replace('T', ' ') },
+      closed || !nextFollowUpDate || !isConnectedOutcome(selectedCallOutcome) ? undefined : { action: 'Call', dueDateTime: nextFollowUpDate.replace('T', ' ') },
       undefined,
       undefined,
       undefined,
@@ -860,7 +861,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
 
               {/* Next Follow-Up Date & Feature 2 Calendar Export */}
               <div className="grid grid-cols-3 items-center gap-4">
-                <label className="font-bold text-gray-800 dark:text-gray-200">Next Follow-Up</label>
+                <label className="font-bold text-gray-800 dark:text-gray-200">Next Follow-Up (optional)</label>
                 <div className="col-span-2 flex items-center gap-2">
                   <input
                     type="datetime-local"
@@ -871,6 +872,7 @@ export default function ProgramCrmKanban({ programId }: ProgramCrmKanbanProps) {
                   <button
                     type="button"
                     onClick={() => handleExportIcsCalendar(activeCallLead, nextFollowUpDate.slice(0, 10))}
+                    disabled={!nextFollowUpDate}
                     className="px-3 py-2.5 bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 font-bold text-gray-700 dark:text-gray-200 rounded-lg text-xs hover:bg-gray-200 dark:hover:bg-gray-700 cursor-pointer flex items-center gap-1"
                     title="Download Google / Outlook Calendar .ics file"
                   >
