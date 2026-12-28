@@ -14,6 +14,7 @@ import {
 import { LostReasonModal } from './LostReasonModal';
 import { LeadJourneySection } from './LeadJourneySection';
 import { CallLogForm } from './CallLogForm';
+import { CallingSearch } from './CallingSearch';
 import { LeadRemarks } from './LeadRemarks';
 import { AfterCallMessages } from './AfterCallMessages';
 import { evaluateScoringRules } from '../services/leadIngestionService';
@@ -56,7 +57,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   } = useApp();
 
   // The queue is fixed when calling starts: saving a follow-up must not reshuffle it under the caller.
-  const [fixedQueue] = useState(queue);
+  const [fixedQueue, setFixedQueue] = useState(queue);
   const [currentIndex, setCurrentIndex] = useState(0);
   const queued = fixedQueue[currentIndex] || null;
   const currentLead = queued ? allLeads.find((l) => l.id === queued.id) || queued : null;
@@ -75,8 +76,8 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
   const [qualSaved, setQualSaved] = useState(false);
   const [isLostModalOpen, setIsLostModalOpen] = useState(false);
 
-  const goTo = (index: number, message = '') => {
-    setCurrentIndex(Math.max(0, Math.min(index, fixedQueue.length)));
+  const goTo = (index: number, message = '', list = fixedQueue) => {
+    setCurrentIndex(Math.max(0, Math.min(index, list.length)));
     setOutcomes([]);
     setSavedOutcome(null);
     setCallStartedAt(null);
@@ -84,10 +85,17 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
     setToast(message);
     setMessagesFor(null);
     setQualSaved(false);
-    const next = allLeads.find((l) => l.id === fixedQueue[index]?.id) || fixedQueue[index];
+    const next = allLeads.find((l) => l.id === list[index]?.id) || list[index];
     setQualAnswers(next?.customFields || {});
   };
   const handleNextLead = () => goTo(currentIndex + 1);
+  // A searched lead that is not in today's queue is added at the end of it
+  const jumpTo = (lead: Lead) => {
+    const found = fixedQueue.findIndex((l) => l.id === lead.id);
+    const list = found >= 0 ? fixedQueue : [...fixedQueue, lead];
+    if (found < 0) setFixedQueue(list);
+    goTo(found >= 0 ? found : list.length - 1, '', list);
+  };
   const openMessages = () => {
     const saved = messagesFor;
     goTo(currentIndex - 1);
@@ -96,7 +104,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
 
   useEffect(() => {
     setQualAnswers(fixedQueue[0]?.customFields || {});
-  }, [fixedQueue]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (callStartedAt === null) return;
@@ -161,6 +169,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
         <h2 className="text-4xl font-extrabold">Queue cleared</h2>
         {toast && <div role="status" className="text-sm text-[#5BD6A0] font-bold">{toast}</div>}
         {stats}
+        <CallingSearch leads={allLeads} onPick={jumpTo} />
         {messagesFor && (
           <button type="button" onClick={openMessages} className="text-sm underline">
             Send the messages to the last lead
@@ -289,6 +298,7 @@ export const CallingMode: React.FC<CallingModeProps> = ({ queue, onClose, onOpen
             <div className="text-lg font-extrabold">Calling Mode</div>
             <div className="text-xs text-[#A9B3C7]">Keys 1–9 pick the outcome · Enter saves · N skips · Esc leaves</div>
           </div>
+          <CallingSearch leads={allLeads} onPick={jumpTo} />
           <div className="flex items-center gap-2">
             <button type="button" aria-label="Previous lead" onClick={() => goTo(currentIndex - 1)} disabled={currentIndex === 0} className="p-2 rounded-lg hover:bg-[#171E2F] disabled:opacity-30">
               <ChevronLeft className="w-4 h-4" />
